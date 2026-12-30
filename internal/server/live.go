@@ -33,18 +33,40 @@ type session struct {
 	specID    string
 	frontSusp suspension.Type
 	rearSusp  suspension.Type
-	rimIn     float64
+	rimIn     float64 // 0 while nobody has said what it is
 	trackF    float64
 	trackR    float64
+	scope     live.Scope
+
+	// id names the job in the journal, once there is something in it;
+	// started is when that was, and updated is when it last changed. content
+	// is the job as of then, written what its file holds.
+	id      string
+	started time.Time
+	updated time.Time
+	content string
+	written string
+
+	// turn names this job's stay on the stand: it changes whenever another
+	// one takes its place. A page left open in a second browser tab tells by
+	// it that the forms it shows belong to a car that has gone.
+	turn string
 
 	before *Snapshot
 	after  *Snapshot
+	// The demonstration's snapshots: shown while it runs, never kept.
+	demoBefore *Snapshot
+	demoAfter  *Snapshot
 
 	// manual is each wheel's typed-in readings exactly as the form holds
-	// them; optical the last photo measurement. Both are put back on screen
+	// them, axles the toe taken across an axle, printout the sheet of another
+	// machine, optical the last photo measurement. All are put back on screen
 	// when the program starts again.
-	manual  map[string]ManualLiveRequest
-	optical *align.Result
+	manual    map[string]ManualLiveRequest
+	axles     map[string]AxleRequest
+	printout  *PrintoutRequest
+	optical   *align.Result
+	opticalAt time.Time
 
 	// What only the interface reads: the preparation checklist, the
 	// string-line squareness inputs, the report's header.
@@ -60,18 +82,23 @@ type Snapshot struct {
 	Time   time.Time    `json:"time"`
 	Result align.Result `json:"result"`
 	Report specs.Report `json:"report"`
+	// Demo marks a snapshot of the demonstration car.
+	Demo bool `json:"demo,omitempty"`
 }
 
 // SessionRequest changes the session. Zero values leave a field as it is,
 // except that choosing a new vehicle resets suspension and rim to the new
-// vehicle's own.
+// vehicle's own — see setSession for a rim the entry says nothing of.
 type SessionRequest struct {
 	SpecID          *string  `json:"spec_id"`
 	FrontSuspension *string  `json:"front_suspension"`
 	RearSuspension  *string  `json:"rear_suspension"`
-	RimDiameterIn   *float64 `json:"rim_diameter_in"`
+	RimDiameterIn   *float64 `json:"rim_diameter_in"` // 0: not known
 	TrackFrontMM    *float64 `json:"track_front_mm"`
 	TrackRearMM     *float64 `json:"track_rear_mm"`
+	// Scope is the part of the car the job is about: "" for all four wheels,
+	// "front" or "rear" for one axle.
+	Scope *string `json:"scope"`
 }
 
 // VehicleView is a spec as the interface needs it.
@@ -106,10 +133,17 @@ type SessionView struct {
 	FrontSuspension suspension.Info `json:"front_suspension"`
 	RearSuspension  suspension.Info `json:"rear_suspension"`
 
+	// RimDiameterIn is 0 while the size of the rim is not known: the entries
+	// of most cars do not give it, and one model comes on several. The
+	// interface asks for it where millimetres have to become degrees.
 	RimDiameterIn float64 `json:"rim_diameter_in"`
-	TrackFrontMM  float64 `json:"track_front_mm"`
-	TrackRearMM   float64 `json:"track_rear_mm"`
-	Conditions    string  `json:"conditions,omitempty"`
+	// RimShownIn is the rim the millimetres on the screen are for: the car's
+	// or, during the demonstration, the training car's.
+	RimShownIn   float64 `json:"rim_shown_in,omitempty"`
+	TrackFrontMM float64 `json:"track_front_mm"`
+	TrackRearMM  float64 `json:"track_rear_mm"`
+	Scope        string  `json:"scope"`
+	Conditions   string  `json:"conditions,omitempty"`
 
 	// Params describes every parameter on the live screen: label, tolerance,
 	// whether and how it is adjusted on this car.
@@ -126,10 +160,19 @@ type SessionView struct {
 	// The job as the interface left it: typed-in readings per wheel, the
 	// string-line squareness inputs, the checklist and the report's header.
 	Manual     map[string]ManualLiveRequest `json:"manual"`
+	Axles      map[string]AxleRequest       `json:"axles"`
+	Printout   *PrintoutRequest             `json:"printout,omitempty"`
 	Box        map[string]string            `json:"box"`
 	Checks     map[string]bool              `json:"checks"`
 	ReportMeta ReportMeta                   `json:"report_meta"`
 	Notes      map[string]string            `json:"notes"`
+
+	// Previous is the job that has just made way for this one, in the answer
+	// to starting or opening a job: one press takes the person back to it.
+	Previous string `json:"previous,omitempty"`
+
+	// Turn is the same for as long as the same job is on the stand.
+	Turn string `json:"turn"`
 }
 
 func (s *Server) vehicleView(sp specs.Spec) *VehicleView {
@@ -163,26 +206,38 @@ func liveKeys() []string {
 		specs.KeyFrontCrossCamber, specs.KeyRearCrossCamber, specs.KeyFrontCrossCaster, specs.KeyThrustAngle)
 }
 
+// demoRimIn is the rim of the training car.
+const demoRimIn = 15
+
 // applySession pushes the session into the hub and returns its view. The
 // caller holds s.sess.mu.
 func (s *Server) applySessionLocked() SessionView {
 	ss := s.sess
+	before, after := s.snapsLocked()
+	rimShown := ss.rimIn
+	if rimShown == 0 && s.sim.Running() {
+		rimShown = demoRimIn
+	}
 	view := SessionView{
-		RimDiameterIn: ss.rimIn, TrackFrontMM: ss.trackF, TrackRearMM: ss.trackR,
+		RimDiameterIn: ss.rimIn, RimShownIn: rimShown, TrackFrontMM: ss.trackF, TrackRearMM: ss.trackR, Scope: string(ss.scope),
 		FrontSuspension: suspension.MustGet(ss.frontSusp),
 		RearSuspension:  suspension.MustGet(ss.rearSusp),
 		Params:          map[string]specs.ParamSpec{},
 		SimRunning:      s.sim.Running(), SimAuto: s.sim.Auto(),
 		Lang:      string(i18n.Current()),
-		HasBefore: ss.before != nil, HasAfter: ss.after != nil,
-		Manual: map[string]ManualLiveRequest{}, Box: map[string]string{}, Checks: map[string]bool{},
-		ReportMeta: ss.report, Notes: map[string]string{},
+		HasBefore: *before != nil, HasAfter: *after != nil,
+		Manual: map[string]ManualLiveRequest{}, Axles: map[string]AxleRequest{}, Printout: ss.printout,
+		Box: map[string]string{}, Checks: map[string]bool{},
+		ReportMeta: ss.report, Notes: map[string]string{}, Turn: ss.turn,
 	}
 	for k, v := range ss.notes {
 		view.Notes[k] = v
 	}
 	for k, v := range ss.manual {
 		view.Manual[k] = v
+	}
+	for k, v := range ss.axles {
+		view.Axles[k] = v
 	}
 	for k, v := range ss.box {
 		view.Box[k] = v
@@ -192,7 +247,8 @@ func (s *Server) applySessionLocked() SessionView {
 	}
 	cfg := live.Config{
 		FrontSuspension: ss.frontSusp, RearSuspension: ss.rearSusp,
-		RimDiameterMM: align.Inches(ss.rimIn), TrackFrontMM: ss.trackF, TrackRearMM: ss.trackR,
+		RimDiameterMM: align.Inches(rimShown), TrackFrontMM: ss.trackF, TrackRearMM: ss.trackR,
+		Scope: ss.scope,
 	}
 	if sp, ok := s.db.Get(ss.specID); ok {
 		view.Vehicle = s.vehicleView(sp)
@@ -214,6 +270,23 @@ func (s *Server) applySessionLocked() SessionView {
 	return view
 }
 
+// snapsLocked is where the snapshots on show are kept: the job's own, or the
+// demonstration's while it is on the screen. The caller holds s.sess.mu.
+func (s *Server) snapsLocked() (before, after **Snapshot) {
+	if s.sim.Running() {
+		return &s.sess.demoBefore, &s.sess.demoAfter
+	}
+	return &s.sess.before, &s.sess.after
+}
+
+// begunLocked reports whether anything has been measured of the car on the
+// stand, or typed in for it. The caller holds s.sess.mu.
+func (s *Server) begunLocked() bool {
+	ss := s.sess
+	return ss.before != nil || ss.after != nil || len(ss.manual) > 0 || len(ss.axles) > 0 || ss.printout != nil ||
+		s.hub.CarFrame().Measured > 0
+}
+
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	s.sess.mu.Lock()
 	defer s.sess.mu.Unlock()
@@ -229,23 +302,46 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request) {
 	s.sess.mu.Lock()
 	defer s.sess.mu.Unlock()
 	ss := s.sess
+	rimWas := ss.rimIn
 
 	if req.SpecID != nil && *req.SpecID != ss.specID {
 		id := *req.SpecID
+		var rim, old float64 // of the entry chosen and of the one before
+		if sp, ok := s.db.Get(ss.specID); ok {
+			old = sp.RimDiameterIn
+		}
 		if id != "" {
 			sp, ok := s.db.Get(id)
 			if !ok {
 				writeErr(w, http.StatusNotFound, errors.New(i18n.T("автомобиль не найден в базе")))
 				return
 			}
-			ss.frontSusp, ss.rearSusp = sp.FrontSuspension, sp.RearSuspension
-			if sp.RimDiameterIn > 0 {
-				ss.rimIn = sp.RimDiameterIn
-			}
+			ss.frontSusp, ss.rearSusp, rim = sp.FrontSuspension, sp.RearSuspension, sp.RimDiameterIn
 		}
+		// The rim is the new entry's, and not known when the entry does not
+		// say: the size left over from the car before would pass for this
+		// one's. But what the person has looked up themselves is of the car
+		// on the stand, and stays while it is the same car; and so does the
+		// rim its millimetres have been worked out with.
+		typed, begun := ss.rimIn > 0 && ss.rimIn != old, s.begunLocked()
+		switch {
+		case typed && (begun || ss.specID == ""):
+		case rim > 0 || !begun:
+			ss.rimIn = rim
+		}
+		// The snapshots stay: they are measurements, and the verdict on them
+		// is worked out when the report is shown. Choosing another entry for
+		// the car on the stand — the right generation, one's own figures — is
+		// a correction; the next car is a new job.
 		ss.specID = id
-		// A different car: its old snapshots mean nothing any more.
-		ss.before, ss.after = nil, nil
+	}
+	if req.Scope != nil {
+		sc := live.Scope(*req.Scope)
+		if !sc.Valid() {
+			writeErr(w, http.StatusBadRequest, errors.New(i18n.F("неизвестная часть машины %q", *req.Scope)))
+			return
+		}
+		ss.scope = sc
 	}
 	if req.FrontSuspension != nil {
 		t := suspension.Type(*req.FrontSuspension)
@@ -263,10 +359,9 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request) {
 		}
 		ss.rearSusp = t
 	}
-	rimWas := ss.rimIn
 	if req.RimDiameterIn != nil {
-		if v := *req.RimDiameterIn; v < 8 || v > 30 {
-			writeErr(w, http.StatusBadRequest, errors.New(i18n.T("диаметр обода должен быть от 8 до 30 дюймов")))
+		if v := *req.RimDiameterIn; v != 0 && !isRim(v) {
+			writeErr(w, http.StatusBadRequest, errBadRim)
 			return
 		}
 		ss.rimIn = *req.RimDiameterIn
@@ -285,14 +380,15 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request) {
 		}
 		ss.trackR = *req.TrackRearMM
 	}
-	view := s.applySessionLocked()
-	// Toe typed in as string-line millimetres is an angle only for a given
-	// rim: a new diameter changes it.
+	s.applySessionLocked()
+	// Millimetres typed in are an angle only for a given rim: a new diameter
+	// changes it.
 	if ss.rimIn != rimWas {
-		s.reapplyManual()
+		s.reapplyManual(rimWas)
+		s.reapplyPrintout()
 	}
 	s.saveJobLocked()
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, s.applySessionLocked())
 }
 
 // liveStream serves frames as Server-Sent Events. SSE rather than WebSockets:
@@ -321,6 +417,8 @@ func (s *Server) liveStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.ctx.Done():
+			return
 		case b, ok := <-ch:
 			if !ok {
 				return
@@ -337,6 +435,12 @@ func (s *Server) liveFrame(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.hub.Frame())
 }
 
+// Ways of measuring by hand other than the usual ones.
+const (
+	byPlumb = "plumb" // camber with a plumb line and a ruler
+	byTape  = "tape"  // toe across the axle: see AxleRequest
+)
+
 // ManualLiveRequest is one wheel measured by hand during adjustment: a fresh
 // gauge reading, a fresh pair of string-line distances, or both.
 type ManualLiveRequest struct {
@@ -345,6 +449,21 @@ type ManualLiveRequest struct {
 	Camber    *float64 `json:"camber"`     // gauge reading, degrees
 	Camber180 *float64 `json:"camber_180"` // same spot after half a wheel turn
 	Invert    bool     `json:"invert_gauge"`
+
+	// CamberBy says how camber was taken: "" with the gauge, "plumb" with a
+	// plumb line hanging outside the wheel — its distances to the top and the
+	// bottom of the rim, and the same after half a wheel turn. The numbers of
+	// the way not used stay in the form.
+	CamberBy         string   `json:"camber_by,omitempty"`
+	PlumbTopMM       *float64 `json:"plumb_top_mm,omitempty"`
+	PlumbBottomMM    *float64 `json:"plumb_bottom_mm,omitempty"`
+	PlumbTop180MM    *float64 `json:"plumb_top_180_mm,omitempty"`
+	PlumbBottom180MM *float64 `json:"plumb_bottom_180_mm,omitempty"`
+	PlumbSpanMM      *float64 `json:"plumb_span_mm,omitempty"` // the rim's edges by default, once its size is known
+
+	// ToeBy "tape" says this wheel's axle is measured across the car, and its
+	// string-line readings are not to be used.
+	ToeBy string `json:"toe_by,omitempty"`
 
 	ToeFrontMM   *float64 `json:"toe_front_mm"`
 	ToeRearMM    *float64 `json:"toe_rear_mm"`
@@ -364,6 +483,42 @@ type ManualLiveRequest struct {
 	// screen. Without it only what is sent is applied — the form of the API
 	// sensors and scripts use.
 	Replace bool `json:"replace,omitempty"`
+
+	// When each quantity was last typed in, so that after a restart the
+	// latest reading of a wheel is on the screen, whatever took it.
+	CamberAt time.Time `json:"camber_at,omitzero"`
+	ToeAt    time.Time `json:"toe_at,omitzero"`
+	CasterAt time.Time `json:"caster_at,omitzero"`
+}
+
+// camber is the wheel's camber from the fields of the way it was taken; ok is
+// false while they are not filled in, or cannot be worked out because the size
+// of the rim is not known.
+func (m ManualLiveRequest) camber(rimMM float64) (a align.Angle, ok bool, err error) {
+	if m.CamberBy != byPlumb {
+		if m.Camber == nil {
+			return 0, false, nil
+		}
+		a, _ = inclinometer(*m.Camber, m.Camber180, m.Invert).Camber()
+		return a, true, nil
+	}
+	if m.PlumbTopMM == nil || m.PlumbBottomMM == nil {
+		return 0, false, nil
+	}
+	p := measure.Plumb{TopMM: *m.PlumbTopMM, BottomMM: *m.PlumbBottomMM}
+	switch {
+	case m.PlumbSpanMM != nil && *m.PlumbSpanMM > 0:
+		p.SpanMM = *m.PlumbSpanMM
+	case rimMM > 0:
+		p.SpanMM = rimMM + measure.FlangeMM
+	default:
+		return 0, false, nil
+	}
+	if m.PlumbTop180MM != nil && m.PlumbBottom180MM != nil {
+		p.Top180MM, p.Bottom180MM, p.Has180 = *m.PlumbTop180MM, *m.PlumbBottom180MM, true
+	}
+	a, _, err = p.Camber()
+	return a, err == nil, err
 }
 
 func inclinometer(at0 float64, at180 *float64, invert bool) measure.Inclinometer {
@@ -374,11 +529,22 @@ func inclinometer(at0 float64, at180 *float64, invert bool) measure.Inclinometer
 	return inc
 }
 
+// isRim reports whether the figure can be the diameter of a road wheel's rim.
+func isRim(in float64) bool { return in >= 8 && in <= 30 }
+
+var errBadRim = i18n.Err("диаметр обода должен быть от 8 до 30 дюймов")
+
+// errNoRim is the answer to millimetres that cannot become an angle.
+var errNoRim = i18n.Err("не указан диаметр обода: без него схождение в миллиметрах невозможно перевести в угол")
+
 // stringToe is a wheel's toe from the string-line distances at the front and
-// rear rim edges; span 0 means the rim's diameter.
+// rear rim edges; span 0 means the rim's diameter, which must be known then.
 func stringToe(front, rear, span float64, inside bool, rimMM float64) (align.Angle, error) {
 	if span <= 0 {
 		span = rimMM
+	}
+	if span <= 0 {
+		return 0, errNoRim
 	}
 	side := measure.LineOutside
 	if inside {
@@ -400,8 +566,12 @@ func parseWheel(s string) (align.Position, error) {
 	return 0, errors.New(i18n.F("неизвестное колесо %q (нужно FL, FR, RL или RR)", s))
 }
 
-// manualSource is the source id for typed-in readings.
+// manualSource is the source id for typed-in readings, manualInfo how it
+// appears among the sources.
 const manualSource = "manual"
+
+var manualInfo = live.SourceInfo{ID: manualSource, Kind: "manual",
+	Name: i18n.N("Ручной ввод"), Detail: i18n.N("угломер, отвес, струны, рулетка")}
 
 func (s *Server) liveManual(w http.ResponseWriter, r *http.Request) {
 	var req ManualLiveRequest
@@ -423,9 +593,10 @@ func (s *Server) liveManual(w http.ResponseWriter, r *http.Request) {
 	// The form is kept as typed even when a number in it is refused: the
 	// person sees the message and corrects the field, and a restart in
 	// between must not lose the rest of what they entered.
-	s.rememberManual(pos, req)
+	what := s.rememberManual(pos, req)
+	err = s.applyManual(pos, req, align.Inches(s.sess.rimIn), what)
 	s.saveJobLocked()
-	if err := s.applyManual(pos, req, align.Inches(s.sess.rimIn)); err != nil {
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -500,14 +671,22 @@ func (s *Server) liveSample(w http.ResponseWriter, r *http.Request) {
 // pushResult puts a complete one-shot measurement on the live screen: every
 // wheel's camber and geometric toe, and caster where it was measured.
 func (s *Server) pushResult(res align.Result, source, name string) {
+	s.hub.Clear(source)
 	s.hub.Touch(live.SourceInfo{ID: source, Kind: source, Name: name})
 	for _, p := range align.AllPositions {
 		w, ok := res.Wheels[p.String()]
 		if !ok {
 			continue
 		}
+		in := live.Input{Wheel: p, Instant: true, Source: source}
 		c, t := w.Camber.Deg(), w.ToeGeometric.Deg()
-		_ = s.hub.Push(live.Input{Wheel: p, Camber: &c, Toe: &t, Instant: true, Source: source})
+		if !w.NoCamber {
+			in.Camber = &c
+		}
+		if !w.NoToe {
+			in.Toe = &t
+		}
+		_ = s.hub.Push(in)
 		if w.Caster != nil && p.IsFront() {
 			si := live.SweepInput{Wheel: p, Caster: w.Caster.Deg(), Source: source}
 			if w.SAI != nil {
@@ -517,6 +696,18 @@ func (s *Server) pushResult(res align.Result, source, name string) {
 			_ = s.hub.PushSweep(si)
 		}
 	}
+	// One axle on its own: what is known of its toe is the sum.
+	for _, a := range []struct {
+		front bool
+		l     align.Position
+		axle  align.AxleResult
+	}{{true, align.FL, res.Front}, {false, align.RL, res.Rear}} {
+		l, okL := res.Wheels[a.l.String()]
+		r, okR := res.Wheels[a.l.Opposite().String()]
+		if one := okL && okR && !l.NoToe && !r.NoToe; !one && !a.axle.NoTotalToe {
+			_ = s.hub.PushTotalToe(a.front, a.axle.TotalToe.Deg(), source)
+		}
+	}
 }
 
 func (s *Server) liveClear(w http.ResponseWriter, r *http.Request) {
@@ -524,7 +715,23 @@ func (s *Server) liveClear(w http.ResponseWriter, r *http.Request) {
 		Source string `json:"source"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req)
+	s.sess.mu.Lock()
+	defer s.sess.mu.Unlock()
 	s.hub.Clear(req.Source)
+	// The typed-in numbers go with the readings they made: left in the form,
+	// they would be back on the screen after a restart.
+	ss := s.sess
+	if req.Source == "" || req.Source == manualSource {
+		ss.manual, ss.axles = map[string]ManualLiveRequest{}, map[string]AxleRequest{}
+	}
+	if req.Source == "" || req.Source == printoutSource {
+		ss.printout = nil
+		s.hub.RemoveSource(printoutSource)
+	}
+	if req.Source == "" || req.Source == opticalSource {
+		ss.optical, ss.opticalAt = nil, time.Time{}
+	}
+	s.saveJobLocked()
 	writeJSON(w, http.StatusOK, s.hub.Frame())
 }
 
@@ -545,7 +752,12 @@ func (s *Server) simControl(w http.ResponseWriter, r *http.Request) {
 	case "start":
 		s.sim.Start()
 	case "stop":
+		// The car on the stand comes back by itself, with everything measured
+		// on it; the demonstration's snapshots go with the demonstration.
 		s.sim.Stop()
+		s.sess.mu.Lock()
+		s.sess.demoBefore, s.sess.demoAfter = nil, nil
+		s.sess.mu.Unlock()
 	case "restart":
 		s.sim.Restart()
 		s.sim.Start()
@@ -589,28 +801,37 @@ func (s *Server) liveSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.hub.Config()
-	snap := &Snapshot{Label: req.Label, Time: time.Now(), Result: res, Report: specs.Compare(res, cfg.Limits)}
+	snap := &Snapshot{Label: req.Label, Time: time.Now(), Result: res, Demo: s.sim.Running(),
+		Report: specs.CompareAt(res, cfg.Limits, cfg.RimDiameterMM)}
 
 	s.sess.mu.Lock()
-	if req.Label == "before" {
-		s.sess.before = snap
-	} else {
-		s.sess.after = snap
+	defer s.sess.mu.Unlock()
+	// By what the snapshot is of, not by what is on the screen now: the
+	// demonstration may have ended since.
+	before, after := &s.sess.before, &s.sess.after
+	if snap.Demo {
+		before, after = &s.sess.demoBefore, &s.sess.demoAfter
 	}
-	s.saveJobLocked()
-	s.sess.mu.Unlock()
+	if req.Label == "before" {
+		*before = snap
+	} else {
+		*after = snap
+	}
+	if !snap.Demo {
+		s.saveJobLocked()
+	}
 	writeJSON(w, http.StatusOK, snap)
 }
 
 // withReport is a snapshot with its verdict worked out now: against the
-// tolerances in force and in the language in use, which may both differ from
-// when it was taken or kept on disk.
-func withReport(sn *Snapshot, lim *specs.Spec) *Snapshot {
+// tolerances in force, in the language in use and at the rim known now, any of
+// which may differ from when it was taken or kept on disk.
+func withReport(sn *Snapshot, cfg live.Config) *Snapshot {
 	if sn == nil {
 		return nil
 	}
 	c := *sn
-	c.Report = specs.Compare(c.Result, lim)
+	c.Report = specs.CompareAt(c.Result, cfg.Limits, cfg.RimDiameterMM)
 	return &c
 }
 
@@ -625,8 +846,9 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	s.sess.mu.Lock()
 	defer s.sess.mu.Unlock()
 	view := s.applySessionLocked()
-	lim := s.hub.Config().Limits
-	writeJSON(w, http.StatusOK, ReportView{Session: view, Before: withReport(s.sess.before, lim), After: withReport(s.sess.after, lim)})
+	cfg := s.hub.Config()
+	before, after := s.snapsLocked()
+	writeJSON(w, http.StatusOK, ReportView{Session: view, Before: withReport(*before, cfg), After: withReport(*after, cfg)})
 }
 
 func (s *Server) suspensions(w http.ResponseWriter, r *http.Request) {

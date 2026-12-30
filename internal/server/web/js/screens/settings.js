@@ -1,10 +1,10 @@
 // Настройки: язык, вид, единицы, звук и голос, данные мастерской, о программе.
 // Всё меняется сразу, без кнопки «Сохранить», и хранится в файле настроек.
 
-import { api, on, toast, $, $$ } from '../state.js';
+import { api, on, flushJob, toast, $, $$ } from '../state.js';
 import { esc } from '../fmt.js';
 import { t, lang } from '../i18n.js';
-import { prefs, setPref, setWorkshop, resetPrefs } from '../prefs.js';
+import { prefs, setPref, setWorkshop, resetPrefs, flushPrefs } from '../prefs.js';
 import { switchLang } from '../app.js';
 import { sounds, wakeAudio, speak, voices, speechAvailable, sayAngle } from '../assist.js';
 import { showWelcome } from './welcome.js';
@@ -44,6 +44,34 @@ function row(title, hint, ctl) {
   return `<div class="set-row"><div><b>${title}</b>${hint ? `<span>${hint}</span>` : ''}</div><div class="ctl">${ctl}</div></div>`;
 }
 
+// Своего окна нет — закрывать нечего: вкладку закрыли, а программа работает.
+function browserPanel() {
+  if (!about || !about.browser) return '';
+  return `<div class="panel">
+        <h2 style="margin-top:0">${t('Программа открыта в браузере')}</h2>
+        ${about.engine === 'missing' ? `<p>${t('Своё окно не открылось: на компьютере нет Microsoft Edge WebView2 Runtime. Установите его с сайта Microsoft и запустите программу снова — или работайте в браузере, это та же программа.')}</p>` : ''}
+        ${about.engine === 'failed' ? `<p>${t('Своё окно не открылось: Microsoft Edge WebView2 Runtime на компьютере есть, но не запустился. Завершите работу программы и запустите её ещё раз; не помогло — перезагрузите компьютер, а потом установите WebView2 Runtime заново с сайта Microsoft. Работать можно и в браузере, это та же программа.')}</p>` : ''}
+        <p class="muted" style="font-size:13px">${t('Закрыть вкладку мало: программа останется работать, и телефоны — на связи. Закончили совсем — нажмите кнопку.')}</p>
+        <div class="actions"><button class="btn danger" id="sQuit">${t('Завершить работу программы')}</button>
+          ${about.engine ? `<a class="btn" href="https://developer.microsoft.com/microsoft-edge/webview2/">${t('Скачать WebView2 Runtime')}</a>` : ''}</div>
+      </div>`;
+}
+
+async function quit() {
+  if (!confirm(t('Завершить работу программы? Всё измеренное сохранено, телефоны отключатся.'))) return;
+  try {
+    await flushJob();
+    await flushPrefs();
+    await api('/api/quit', { method: 'POST' });
+  } catch (e) { toast(e.message, true); return; }
+  // Программы больше нет, и взять страницу неоткуда — она собрана здесь.
+  const st = getComputedStyle(document.body);
+  const page = `<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>${t('Программа закрыта')}</title>
+    <body style="margin:0;min-height:100vh;display:grid;place-content:center;text-align:center;font:18px/1.5 ${esc(st.fontFamily)};background:${st.backgroundColor};color:${st.color}">
+    <h1>${t('Программа закрыта')}</h1><p>${t('Эту вкладку можно закрыть. Чтобы продолжить, запустите программу снова — всё останется на месте.')}</p>`;
+  location.replace(URL.createObjectURL(new Blob([page], { type: 'text/html' })));
+}
+
 function render() {
   if (!root) return;
   const keep = focusKey();
@@ -66,6 +94,7 @@ function render() {
     <div class="settings">
       <h1>${t('Настройки')}</h1>
       <p class="lede">${t('Всё применяется сразу и запоминается программой — в том числе после обновления.')}</p>
+      ${browserPanel()}
 
       <div class="panel">
         <h2 style="margin-top:0">${t('Язык и вид')}</h2>
@@ -111,7 +140,8 @@ function render() {
         <div class="kv">
           <div>${t('Версия')}</div><div class="num">${esc(about ? about.version : '…')}</div>
           <div>${t('База')}</div><div>${about ? esc(t('{n} записей, {m} марок', { n: about.vehicles, m: about.makes })) : '…'}</div>
-          <div>${t('Ваши данные')}</div><div><code style="user-select:all">${esc(about ? about.data_dir : '…')}</code><br>
+          <div>${t('Ваши данные')}</div><div><code style="user-select:all">${esc(about ? about.data_dir : '…')}</code>
+            <button class="btn small" id="sFolder" style="margin:4px 0">${t('Открыть папку')}</button><br>
             <span class="muted" style="font-size:12.5px">${t('Здесь ваши допуски, калибровки телефонов и камер, настройки. Обновление программы их не трогает.')}</span></div>
         </div>
         <div class="actions">
@@ -148,6 +178,9 @@ function render() {
     $('#sVoiceTest', root).onclick = () => speak(t('Развал, переднее левое: {v}. В допуске.', { v: sayAngle(-12 / 60) }));
   }
   $$('[data-ws]', root).forEach(inp => inp.oninput = () => setWorkshop(inp.dataset.ws, inp.value));
+  const q = $('#sQuit', root);
+  if (q) q.onclick = quit;
+  $('#sFolder', root).onclick = () => api('/api/data-folder', { method: 'POST' }).catch(e => toast(e.message, true));
   $('#sWelcome', root).onclick = () => showWelcome();
   $('#sReset', root).onclick = () => {
     if (!confirm(t('Вернуть тему, размер, палитру, единицы, звук и голос к исходным?'))) return;

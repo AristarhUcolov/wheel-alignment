@@ -6,10 +6,11 @@ import { esc } from '../fmt.js';
 import { t, lang } from '../i18n.js';
 import { prefs, setPref } from '../prefs.js';
 import { go, switchLang, openPhone } from '../app.js';
+import { holdKeys } from '../modal.js';
 import { setMethod } from './measure.js';
 import { wakeAudio, sounds } from '../assist.js';
 
-let back = null, step = 0, method = null, opener = null;
+let back = null, step = 0, method = null, opener = null, freeKeys = null;
 
 export function maybeWelcome() {
   if (!prefs.welcomed) showWelcome();
@@ -22,27 +23,17 @@ export function showWelcome() {
   method = prefs.method || 'manual';
   back = h(`<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="wTitle"></div></div>`);
   document.body.append(back);
-  back.addEventListener('keydown', onKey);
+  freeKeys = holdKeys(back, () => close());
   draw();
 }
 
 function close(done = true) {
   if (!back) return;
+  freeKeys();
   back.remove();
   back = null;
   if (done && !prefs.welcomed) setPref('welcomed', true);
   if (opener && document.body.contains(opener)) opener.focus({ preventScroll: true });
-}
-
-// Клавиатура: Esc — пропустить, Tab не уходит из окна.
-function onKey(e) {
-  if (e.key === 'Escape') { e.preventDefault(); close(); return; }
-  if (e.key !== 'Tab') return;
-  const f = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', back).filter(x => !x.disabled && x.offsetParent !== null);
-  if (!f.length) return;
-  const first = f[0], last = f[f.length - 1];
-  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 
 function seg(attr, current, options) {
@@ -51,9 +42,10 @@ function seg(attr, current, options) {
 }
 
 const METHODS = () => [
-  ['manual', t('Струна и угломер'), t('Самое доступное: леска, рулетка, угломер.')],
+  ['manual', t('Руками'), t('Самое доступное: рулетка или леска, угломер или отвес.')],
   ['phone', t('Телефон на колесе'), t('Развал и кастер телефоном, по Wi-Fi, вживую.')],
   ['optical', t('Камера и мишени'), t('Мишени печатает программа; телефон на штативе — как 3D-стенд.')],
+  ['printout', t('Распечатка со стенда'), t('Были на СТО — программа объяснит числа с листа.')],
   ['sensor', t('Свой датчик'), t('Самодельная голова на ESP32 или другой прибор.')],
   ['demo', t('Пока ничего'), t('Посмотреть на учебной машине, как это работает.')],
 ];

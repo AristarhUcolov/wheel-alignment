@@ -202,12 +202,14 @@ func (s *Simulator) step(dt float64) {
 	}
 	// Caster is published only when it has moved: in reality it comes from a
 	// sweep, not a continuous stream, and a live value that jitters would
-	// suggest a precision the method does not have.
+	// suggest a precision the method does not have. And when it is not on the
+	// screen: a demonstration stopped and started again begins with none.
 	var sweeps []SweepInput
 	for _, p := range []align.Position{align.FL, align.FR} {
 		w := p.String()
 		c, sai := s.truth[specs.KeyCaster+w], s.truth[specs.KeySAI+w]
-		if last, ok := s.lastPub[specs.KeyCaster+w]; !ok || math.Abs(last-c) > 0.004 {
+		last, ok := s.lastPub[specs.KeyCaster+w]
+		if !ok || math.Abs(last-c) > 0.004 || !s.hub.Has(SimSource, p, WhatCaster) {
 			s.lastPub[specs.KeyCaster+w] = c
 			sweeps = append(sweeps, SweepInput{Wheel: p, Caster: round4(c), SAI: &sai, Source: SimSource})
 		}

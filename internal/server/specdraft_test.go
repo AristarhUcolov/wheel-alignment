@@ -81,6 +81,20 @@ func TestCheckSpecAcceptsGoodEntry(t *testing.T) {
 	if !seen {
 		t.Errorf("схождение в мм должно быть показано в градусах: %+v", got.Resolved)
 	}
+
+	// The rims of trucks come in halves of an inch.
+	truck := checkSpec(t, `{
+      "id": "test-truck", "make": "Тест", "model": "Грузовик", "year_from": 1990, "rim_diameter_in": 22.5,
+      "front_total_toe_mm": {"min": 1, "max": 3}, "front": {}, "rear": {},
+      "source": {"kind": "factory", "reference": "Руководство, стр. 42"}
+    }`)
+	var details []string
+	for _, r := range truck.Resolved {
+		details = append(details, r.Detail)
+	}
+	if s := strings.Join(details, "; "); !strings.Contains(s, `ободе 22.5"`) {
+		t.Errorf("обод 22,5 назван иначе: %s", s)
+	}
 }
 
 // TestCheckSpecRejectsMissingProvenance is the database's safety rule reaching

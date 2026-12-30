@@ -3,10 +3,14 @@
 import { state, on, api, updateSession, toast, h, $, $$ } from '../state.js';
 import { esc, fmtDM, parseNum } from '../fmt.js';
 import { t } from '../i18n.js';
-import { go } from '../app.js';
+import { go, startNewCar } from '../app.js';
+import { openModal } from '../modal.js';
 import { prefs, rememberVehicle } from '../prefs.js';
+import { rimInput, bindRim, syncRim, awaited } from '../rim.js';
 
 let root, suspList = null, klass = '', make = null, makes = null, guidance = null, timer;
+let drawn = ''; // что сейчас нарисовано в карточке машины
+let keepSearch = false; // следующую машину уже выбрали из этого списка
 
 const CLASSES = () => [
   ['', t('Все')], ['car', t('Легковые')], ['suv', t('Внедорожники')], ['lcv', t('Фургоны, LCV')], ['truck', t('Грузовые')], ['bus', t('Автобусы')],
@@ -36,17 +40,14 @@ export function mount(el) {
     </div>`;
   const q = $('#vq', root), y = $('#vy', root);
   q.oninput = y.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 160); };
-  $$('#vclass .chip', root).forEach(b => b.onclick = () => {
-    klass = b.dataset.c;
-    $$('#vclass .chip', root).forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
-    search();
-  });
+  $$('#vclass .chip', root).forEach(b => b.onclick = () => { setClass(b.dataset.c); search(); });
   $('#vToGuid', root).onclick = () => {
     const hd = $('#vGuidHead', root);
     hd.scrollIntoView({ behavior: 'smooth', block: 'start' });
     hd.focus({ preventScroll: true });
   };
   on('session', renderDetail);
+  on('job', () => { if (!keepSearch) clearSearch(); });
   loadSusp().then(renderDetail);
   search();
 }
@@ -89,13 +90,26 @@ function card(s) {
   return el;
 }
 
+function setClass(c) {
+  klass = c;
+  $$('#vclass .chip', root).forEach(x => x.setAttribute('aria-pressed', x.dataset.c === c ? 'true' : 'false'));
+}
+
+// Другая работа на экране: прежний запрос к ней не относится.
+function clearSearch() {
+  clearTimeout(timer);
+  $('#vq', root).value = $('#vy', root).value = '';
+  setClass('');
+  setMake(null);
+}
+
 // Фильтр по марке — плашкой над списком, с крестиком.
 function setMake(m) {
   make = m;
   const box = $('#vmake', root);
   box.classList.toggle('hidden', !m);
   box.innerHTML = m ? `<button class="chip make-on" id="vmakeX" aria-label="${esc(t('Убрать фильтр по марке {name}', { name: m.name }))}">${esc(t('Марка: {name}', { name: m.name }))} ✕</button>` : '';
-  if (m) $('#vmakeX', box).onclick = () => { setMake(null); search(); $('#vq', root).focus(); };
+  if (m) $('#vmakeX', box).onclick = () => { setMake(null); $('#vq', root).focus(); };
   search();
 }
 
@@ -172,17 +186,42 @@ function showGuidance(list) {
 }
 
 async function choose(id) {
-  // Другая машина — снимки прежней теряют смысл и удаляются. Случайный
-  // щелчок по соседней карточке не должен стирать снимок «до».
   const ss = state.session || {};
-  if ((ss.has_before || ss.has_after) && ss.vehicle && ss.vehicle.id !== id &&
-      !confirm(t('Сменить автомобиль? Снимки «до» и «после» этой машины будут удалены.'))) return;
+  const f = state.frame;
+  const measured = !ss.sim_running && (ss.has_before || ss.has_after || (f && f.measured > 0) || awaited());
+  if (measured && ss.vehicle && ss.vehicle.id !== id) askSame(id, ss.vehicle);
+  else set(id);
+}
+
+async function set(id) {
   try {
     await updateSession({ spec_id: id });
     rememberVehicle(id);
     $$('.vcard', root).forEach(c => c.classList.remove('sel'));
     search();
   } catch (e) { toast(e.message, true); }
+}
+
+// На экране уже есть замеры, а выбрали другую машину: уточнили поколение —
+// замеры те же, а допуски новые; или приехала следующая — тогда прежняя уходит
+// в журнал. Угадывать нельзя: чужие углы под новым именем — это враньё в
+// протоколе.
+function askSame(id, was) {
+  const name = was.source_kind === 'class_guidance' ? t('Ориентир по классу: {model}', { model: was.model }) : was.title;
+  openModal(t('Это та же машина?'), (body, close) => {
+    body.append(h(`<div>
+      <p>${t('На экране уже есть замеры — «{name}».', { name: esc(name) })}</p>
+      <div class="choice-grid">
+        <button class="choice" data-a="same"><b>${t('Та же, уточняю модель')}</b><span>${t('Замеры останутся, допуски и советы станут от новой записи.')}</span></button>
+        <button class="choice" data-a="new"><b>${t('Другая машина')}</b><span>${t('Прежняя уйдёт в журнал со всеми замерами, начнётся новая работа.')}</span></button>
+      </div></div>`));
+    $('[data-a="same"]', body).onclick = () => { close(); set(id); };
+    $('[data-a="new"]', body).onclick = async () => {
+      close();
+      keepSearch = true;
+      try { await startNewCar(); await set(id); } finally { keepSearch = false; }
+    };
+  });
 }
 
 // ── Карточка выбранного автомобиля ───────────────────────────────────
@@ -212,12 +251,33 @@ function renderDetail() {
   const box = $('#vdetail', root);
   if (!box) return;
   const ss = state.session;
+  const html = detail(ss);
+  if (html !== drawn) {
+    // Перерисовать — значит отобрать поле у того, кто в нём печатает: он допишет,
+    // уйдёт из поля, тогда и перерисуем.
+    const at = document.activeElement, inside = at && box.contains(at);
+    if (inside && at.matches('input')) {
+      at.addEventListener('blur', () => setTimeout(renderDetail), { once: true });
+      return;
+    }
+    box.innerHTML = drawn = html;
+    bindDetail(box);
+    const again = inside && at.id && $('#' + at.id, box);
+    if (again) again.focus({ preventScroll: true });
+  }
+  if (!ss || !ss.vehicle) return;
+  syncRim(box);
+  for (const [id, mm] of [['#vTF', ss.track_front_mm], ['#vTR', ss.track_rear_mm]]) {
+    const el = $(id, box);
+    if (el !== document.activeElement) { el.value = mm || ''; el.removeAttribute('aria-invalid'); }
+  }
+}
+
+function detail(ss) {
   if (!ss || !ss.vehicle) {
-    box.innerHTML = `<div class="panel"><h2 style="margin-top:0">${t('Автомобиль не выбран')}</h2>
+    return `<div class="panel"><h2 style="margin-top:0">${t('Автомобиль не выбран')}</h2>
       <p class="muted">${t('Найдите свою машину слева. Можно работать и без выбора — программа покажет углы, но не сравнит их с допуском.')}</p>
       <div class="actions"><button class="btn" id="vskip">${t('Продолжить без автомобиля')}</button></div></div>`;
-    $('#vskip', box).onclick = () => go('prep');
-    return;
   }
   const v = ss.vehicle;
   const lim = ss.limits;
@@ -232,7 +292,7 @@ function renderDetail() {
   if (lim && lim.id !== v.id) trust += `<div class="note" style="margin:10px 0">${t('Допуски для сравнения: {model} — ориентир по классу.', { model: `<b>${esc(lim.model)}</b>` })}</div>`;
   if (!lim) trust += `<div class="note" style="margin:10px 0">${t('Допусков для сравнения нет — углы будут показаны без оценки «в норме / не в норме».')}</div>`;
 
-  box.innerHTML = `
+  return `
     <div class="panel vdetail">
       <h1>${esc(title)}</h1>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${badgeFor(v)}</div>
@@ -251,11 +311,11 @@ function renderDetail() {
 
       <h3>${t('Размеры')}</h3>
       <div class="cols3">
-        <label class="f">${t('Обод, дюймы')} <input type="text" inputmode="decimal" data-num id="vRim" min="8" max="30" value="${ss.rim_diameter_in}">
-          <small>${t('По нему схождение переводится в мм.')}</small></label>
-        <label class="f">${t('Колея перед, мм')} <input type="text" inputmode="decimal" data-num id="vTF" value="${ss.track_front_mm || ''}" placeholder="1400">
+        <label class="f" data-rim-box="quiet">${t('Обод, дюймы')} ${rimInput('vRim')}
+          <small data-rim-note></small></label>
+        <label class="f">${t('Колея перед, мм')} <input type="text" inputmode="decimal" data-num id="vTF" placeholder="1400">
           <small>${t('Нужна для проверки струн.')}</small></label>
-        <label class="f">${t('Колея зад, мм')} <input type="text" inputmode="decimal" data-num id="vTR" value="${ss.track_rear_mm || ''}" placeholder="1380"></label>
+        <label class="f">${t('Колея зад, мм')} <input type="text" inputmode="decimal" data-num id="vTR" placeholder="1380"></label>
       </div>
 
       ${lim ? `<h3>${lim.id !== v.id ? t('Допуски (ориентир)') : t('Допуски')}</h3>${specTable(ss.spec)}` : ''}
@@ -267,20 +327,31 @@ function renderDetail() {
         ${v.local ? `<button class="btn danger" id="vDel">${t('Удалить мои данные')}</button>` : ''}
       </div>
     </div>`;
+}
 
+function bindDetail(box) {
+  const skip = $('#vskip', box);
+  if (skip) { skip.onclick = () => go('prep'); return; }
   $('#vFront', box).onchange = e => updateSession({ front_suspension: e.target.value }).catch(err => toast(err.message, true));
   $('#vRear', box).onchange = e => updateSession({ rear_suspension: e.target.value }).catch(err => toast(err.message, true));
-  const num = id => { const x = parseNum($(id, box).value); return Number.isFinite(x) ? x : 0; };
-  $('#vRim', box).onchange = () => updateSession({ rim_diameter_in: num('#vRim') }).catch(err => toast(err.message, true));
-  $('#vTF', box).onchange = () => updateSession({ track_front_mm: num('#vTF') }).catch(err => toast(err.message, true));
-  $('#vTR', box).onchange = () => updateSession({ track_rear_mm: num('#vTR') }).catch(err => toast(err.message, true));
+  bindRim(box);
+  // Непонятное число не отправляем: поле и так красное, а прежняя колея ещё годится.
+  const track = (id, key) => {
+    const el = $(id, box);
+    el.onchange = () => {
+      const mm = parseNum(el.value) ?? 0;
+      if (Number.isFinite(mm)) updateSession({ [key]: mm }).catch(err => toast(err.message, true));
+    };
+  };
+  track('#vTF', 'track_front_mm');
+  track('#vTR', 'track_rear_mm');
   $('#vNext', box).onclick = () => go('prep');
   $('#vContrib', box).onclick = () => go('contrib', { fromSession: true });
   const del = $('#vDel', box);
   if (del) del.onclick = async () => {
-    if (!confirm(t('Удалить ваши данные по этому автомобилю? Файл будет удалён из профиля.'))) return;
+    if (!confirm(t('Удалить ваши допуски для этого автомобиля? Замеры останутся.'))) return;
     try {
-      await api('/api/specs/' + encodeURIComponent(v.id), { method: 'DELETE' });
+      await api('/api/specs/' + encodeURIComponent(state.session.vehicle.id), { method: 'DELETE' });
       await updateSession({ spec_id: '' });
       search();
       toast(t('Удалено'));

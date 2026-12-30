@@ -45,46 +45,47 @@ func Rad(r float64) Angle { return Angle(r) }
 func (a Angle) Rad() float64 { return float64(a) }
 func (a Angle) Deg() float64 { return geom.Deg(float64(a)) }
 
-// DegMin splits the angle into whole degrees and minutes, both carrying the
-// sign of the angle in their magnitude via the returned string form. Use
-// FormatDegMin for display.
-func (a Angle) DegMin() (deg int, min float64) {
-	d := math.Abs(a.Deg())
-	whole := math.Floor(d)
-	m := (d - whole) * 60
-	// Guard the 59.97' → 60.0' rounding seam.
-	if m >= 59.995 {
-		whole++
-		m = 0
+// minutes is the angle to the nearest whole arcminute.
+func (a Angle) minutes() int { return int(math.Round(a.Deg() * 60)) }
+
+// wholeMinutes rounds the angle to the nearest minute and splits it into whole
+// degrees and minutes. Rounding comes first, so that 59.7' carries into the
+// degrees instead of being printed as 60', and an angle that rounds to nothing
+// has no sign.
+func (a Angle) wholeMinutes() (neg bool, deg, min int) {
+	m := a.minutes()
+	if m < 0 {
+		return true, -m / 60, -m % 60
 	}
-	if a < 0 {
-		return -int(whole), m
-	}
-	return int(whole), m
+	return false, m / 60, m % 60
 }
 
-// FormatDegMin renders as e.g. `-0°30'` or `+3°15'`.
+// FormatDegMin renders as e.g. `−0°30′` or `+3°15′`, with the same signs the
+// screens use, so that a hint and the reading next to it look alike.
 func (a Angle) FormatDegMin() string {
-	d, m := a.DegMin()
+	neg, d, m := a.wholeMinutes()
 	sign := "+"
-	if a < 0 {
-		sign = "-"
+	if neg {
+		sign = "−"
 	}
-	return fmt.Sprintf("%s%d°%02.0f'", sign, int(math.Abs(float64(d))), m)
+	return fmt.Sprintf("%s%d°%02d′", sign, d, m)
 }
 
 // FormatDeg renders as decimal degrees with a sign, e.g. `-0.50°`.
-func (a Angle) FormatDeg() string { return fmt.Sprintf("%+.2f°", a.Deg()) }
+func (a Angle) FormatDeg() string {
+	d := a.Deg()
+	if math.Abs(d) < 0.005 {
+		d = 0
+	}
+	return fmt.Sprintf("%+.2f°", d)
+}
 
-// FormatMagnitude renders the size of an angle without a sign, e.g. `6°48'`.
+// FormatMagnitude renders the size of an angle without a sign, e.g. `6°48′`.
 // For phrases that already carry the direction — "увеличить на …" — a signed
 // value reads as a contradiction.
 func (a Angle) FormatMagnitude() string {
-	d, m := a.DegMin()
-	if d < 0 {
-		d = -d
-	}
-	return fmt.Sprintf("%d°%02.0f'", d, m)
+	_, d, m := a.wholeMinutes()
+	return fmt.Sprintf("%d°%02d′", d, m)
 }
 
 // ToeMM converts a toe *angle* into the linear toe measurement used by most
@@ -153,18 +154,26 @@ func RangeMinMax(min, max Angle) Range {
 	return Range{Min: min, Nominal: (min + max) / 2, Max: max}
 }
 
-func (r Range) Contains(a Angle) bool { return a >= r.Min && a <= r.Max }
+// Contains reports whether the value is inside the band. Both sides are taken
+// to the whole arcminute, the finest thing a manual prints or the screen shows
+// and finer than anything here measures. Limits converted from millimetres
+// fall between minutes: without this a toe of 0°10' was out of tolerance on a
+// sheet that printed the tolerance as starting at 0°10'.
+func (r Range) Contains(a Angle) bool {
+	m := a.minutes()
+	return m >= r.Min.minutes() && m <= r.Max.minutes()
+}
 
 // Deviation returns how far outside the band the value sits: zero when in
 // spec, negative when below Min, positive when above Max.
 func (r Range) Deviation(a Angle) Angle {
 	switch {
+	case r.Contains(a):
+		return 0
 	case a < r.Min:
 		return a - r.Min
-	case a > r.Max:
-		return a - r.Max
 	default:
-		return 0
+		return a - r.Max
 	}
 }
 

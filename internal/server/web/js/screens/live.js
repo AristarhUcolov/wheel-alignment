@@ -1,19 +1,25 @@
 // Экран «Регулировка»: живые показания, как на стенде.
 
-import { state, on, emit, api, toast, refreshSession, h, $, $$ } from '../state.js';
+import { state, on, emit, api, saveJob, toast, refreshSession, h, put, $, $$ } from '../state.js';
 import { ValueBox, CarView, camberPicto, casterPicto, toePicto, glyphOf } from '../widgets.js';
-import { WHEELS, fmtParam, fmtRangeParam, fmtGap, specValue, shortLabel, paramKind, paramWheel, esc, statusText, inches, fmtDM } from '../fmt.js';
+import { WHEELS, wheelsOf, fmtParam, fmtRangeParam, fmtGap, specValue, shortLabel, paramKind, paramWheel, esc, statusText, fmtDM, fmtAge, srcName } from '../fmt.js';
 import { t, lang } from '../i18n.js';
 import { openDrawer, closeDrawer, go, drawerKey, snapshot, openPhone } from '../app.js';
 import { prefs, setPref, setHelper } from '../prefs.js';
 import { announce, wakeAudio, sounds, speak, stopSpeaking, speechAvailable } from '../assist.js';
 import { figure } from '../illus.js';
+import { rimMM, askRim, awaited } from '../rim.js';
+import { setMethod } from './measure.js';
 
 // Рисунок к углу в панели «что это».
 const FIG = { camber: 'camber', toe: 'toe', caster: 'caster', sai: 'sai', thrust_angle: 'thrust',
   front_total_toe: 'toe', rear_total_toe: 'toe', front_cross_camber: 'camber', rear_cross_camber: 'camber', front_cross_caster: 'caster' };
 
 let root, body, boxes = {}, car = null, pictos = {}, crossEls = {};
+
+// Часть машины, о которой работа: колёса другой оси не ждут замера.
+const scope = () => (state.session && state.session.scope) || '';
+const inScope = front => !scope() || (scope() === 'front') === front;
 
 const VIEWS = () => [
   { id: 'overview', name: t('Общий вид') },
@@ -41,6 +47,7 @@ export function mount(el) {
     <div class="next-step hidden" id="liveNext">
       <span class="ic" aria-hidden="true">➜</span>
       <span class="tx" role="status" aria-live="polite"></span>
+      <button class="btn small" id="liveNextAlt"></button>
       <button class="btn small" id="liveNextBtn"></button>
     </div>
     <div class="live-body" id="liveBody"></div>`;
@@ -51,7 +58,8 @@ export function mount(el) {
   $('#aSound', root).onclick = toggleSound;
   $('#aVoice', root).onclick = toggleVoice;
 
-  $('#liveNextBtn', root).onclick = () => { if (nextRun) nextRun(); };
+  $('#liveNextBtn', root).onclick = () => { if (next) next.run(); };
+  $('#liveNextAlt', root).onclick = () => { if (next && next.alt) next.alt.run(); };
   on('frame', render);
   on('session', () => { build(); drawerBuiltFor = null; render(); });
   on('prefs', key => {
@@ -99,7 +107,11 @@ export function show() {
   render();
 }
 
+// Миллиметры — только на известном ободе: пока его не вписали, на экране градусы.
+const unitsNow = () => (state.units === 'mm' && !rimMM() ? 'dm' : state.units);
+
 export function setUnits(u) {
+  if (u === 'mm' && !rimMM()) { askRim(() => setUnits(u)); return; }
   state.units = u;
   setPref('units', u);
   render();
@@ -159,7 +171,7 @@ function build() {
   if (state.liveView === 'overview') {
     const ov = h(`<div class="ov"><div class="ov-side" id="ovL"></div><div class="ov-center" id="ovC"></div><div class="ov-side" id="ovR"></div></div>`);
     for (const w of WHEELS) {
-      const card = h(`<div class="ov-wheel"><h4><span>${w.name}</span><span class="src dim"></span></h4></div>`);
+      const card = h(`<div class="ov-wheel${inScope(w.front) ? '' : ' off'}"><h4><span>${w.name}</span><span class="src dim"></span></h4></div>`);
       card.dataset.wheel = w.key;
       if (w.front) card.append(mkBox('caster_' + w.key, { small: true }));
       card.append(mkBox('camber_' + w.key));
@@ -173,8 +185,8 @@ function build() {
     car = null;
     const front = state.liveView === 'front';
     const [L, R] = front ? ['FL', 'FR'] : ['RL', 'RR'];
-    const ax = h(`<div class="axv">
-      <div class="axv-head"><div>${front ? t('Переднее левое') : t('Заднее левое')}</div><div>${front ? t('Передняя ось') : t('Задняя ось')}</div><div>${front ? t('Переднее правое') : t('Заднее правое')}</div></div>
+    const ax = h(`<div class="axv${inScope(front) ? '' : ' off'}">
+      <div class="axv-head"><div>${front ? t('Переднее левое') : t('Заднее левое')}</div><div>${front ? t('Передняя ось') : t('Задняя ось')}${inScope(front) ? '' : ` — ${t('не меряем')}`}</div><div>${front ? t('Переднее правое') : t('Заднее правое')}</div></div>
     </div>`);
     const cross = t('Δ лев − прав'), sum = t('Σ суммарное');
     const rows = front
@@ -213,7 +225,7 @@ function build() {
   body.append(h(`<div class="live-empty hidden" id="liveEmpty">
     <div class="panel">
       <h2 style="margin-top:0">${t('Показаний пока нет')}</h2>
-      <p class="muted">${t('Экран оживёт, как только придут данные: с телефона на колесе, со своего датчика, с камеры — или когда вы введёте замеры струной и угломером.')}</p>
+      <p class="muted">${t('Экран оживёт, как только придут данные: с телефона на колесе, с камеры, со своего датчика — или когда вы впишете то, что измерили руками, или числа с распечатки СТО.')}</p>
       <div class="actions" style="justify-content:center">
         <button class="btn primary" data-go="measure">${t('Выбрать способ замера')}</button>
         <button class="btn" data-phone>${t('Подключить телефон')}</button>
@@ -230,19 +242,27 @@ function build() {
 
 // ── Обновление ───────────────────────────────────────────────────────
 
+// Рулеткой меряют сумму: у колеса схождения нет, но оно и не забыто.
+function whyNone(key, P) {
+  const w = paramWheel(key);
+  if (w && !inScope(w.front)) return t('не меряем');
+  const total = w && paramKind(key) === 'toe' && P[w.front ? 'front_total_toe' : 'rear_total_toe'];
+  return total && total.has ? t('измерена сумма оси') : '';
+}
+
 function render() {
   if (!body) return;
   const f = state.frame;
   const ss = state.session;
-  const rimMM = ss ? inches(ss.rim_diameter_in || 0) : 0;
-  $$('#units button', root).forEach(b => b.classList.toggle('on', b.dataset.u === state.units));
+  const rim = rimMM();
+  $$('#units button', root).forEach(b => b.classList.toggle('on', b.dataset.u === unitsNow()));
   const P = f ? f.params : {};
 
   for (const [key, box] of Object.entries(boxes)) {
-    box.update(P[key], state.units, rimMM);
+    box.update(P[key], state.units, rim, whyNone(key, P));
     box.el.classList.toggle('sel', state.selected === key);
   }
-  if (car) car.update(f, state.units, rimMM);
+  if (car) car.update(f, state.units, rim);
 
   if (pictos.camber) pictos.camber.update(val(P, state.liveView === 'front' ? 'camber_FL' : 'camber_RL'), val(P, state.liveView === 'front' ? 'camber_FR' : 'camber_RR'));
   if (pictos.toe) pictos.toe.update(val(P, state.liveView === 'front' ? 'toe_FL' : 'toe_RL'), val(P, state.liveView === 'front' ? 'toe_FR' : 'toe_RR'));
@@ -263,8 +283,16 @@ function render() {
     const w = card.dataset.wheel;
     const p = P['camber_' + w] || {};
     const tt = P['toe_' + w] || {};
-    const src = [p.src, tt.src].filter(Boolean);
-    card.querySelector('.src').textContent = [...new Set(src)].map(srcName).join(', ');
+    const ps = [p, tt, P['caster_' + w] || {}].filter(x => x.has && x.src);
+    // Записанное показание — не текущее: колесо могли с тех пор крутить.
+    const held = Math.max(...ps.filter(x => x.held).map(x => x.age_s || 0), -1);
+    const text = card.classList.contains('off') ? t('не меряем')
+      : [[...new Set(ps.map(x => (x.rough ? '≈ ' + srcName(x.src) : srcName(x.src))))].join(', '), held >= 0 && fmtAge(held)].filter(Boolean).join(' · ');
+    const el = card.querySelector('.src');
+    if (el.textContent !== text) {
+      el.textContent = text;
+      el.title = held >= 0 ? t('записано {age}', { age: fmtAge(held) }) : '';
+    }
   });
 
   // Итог.
@@ -276,9 +304,12 @@ function render() {
     else if (f.overall === 'good') { cls = 'good'; txt = t('Все измеренные углы в допуске'); }
     else if (f.overall === 'marginal') { cls = 'marginal'; txt = t('В допуске, но у границы'); }
     else if (f.overall === 'bad') { cls = 'bad'; txt = t('Вне допуска: {n}', { n: f.out_of_spec }); }
+    else { txt = t('Для измеренных углов допусков нет'); }
     subtxt = f.all_stable ? t('показания стабильны') : t('показания меняются…');
-    if (f.measured > 0 && !f.thrust_referenced && (P.toe_FL?.has || P.toe_FR?.has)) {
-      subtxt += ' · ' + t('схождение от оси машины (задняя ось не измерена)');
+    if (anyRough(P)) subtxt += ' · ' + t('≈ — измерено грубо');
+    if (!f.thrust_referenced && (P.toe_FL?.has || P.toe_FR?.has)) {
+      subtxt += ' · ' + (P.rear_total_toe?.has ? t('схождение от оси машины (сзади — только сумма)')
+        : t('схождение от оси машины (задняя ось не измерена)'));
     }
   }
   if (f && !state.connected) { cls = ''; txt = t('Нет связи с программой — переподключаюсь…'); }
@@ -287,7 +318,7 @@ function render() {
   // повторял бы его десять раз в секунду.
   const tx = v.querySelector('.txt');
   if (tx.textContent !== txt) tx.textContent = txt;
-  if (sub.textContent !== subtxt) sub.textContent = subtxt;
+  if (sub.textContent !== subtxt) sub.textContent = sub.title = subtxt;
 
   const empty = $('#liveEmpty', body);
   if (empty) empty.classList.toggle('hidden', !!(f && f.measured > 0));
@@ -314,27 +345,63 @@ function adjustableHere(key) {
   return !(info && !info.adjustable && adv && adv.adj && !adv.adj.usual);
 }
 
-function missingList(P) {
+// Чего не хватает до полного замера. Сумма схождения с рулетки или с листа СТО
+// — тоже схождение: по колёсам его там нет, и спрашивать не о чем.
+function missing(P) {
+  const has = k => P[k] && P[k].has;
+  const ws = wheelsOf(scope());
   const parts = [];
-  for (const [k, name] of [['camber', t('развал')], ['toe', t('схождение')]]) {
-    const miss = WHEELS.filter(w => !(P[k + '_' + w.key] && P[k + '_' + w.key].has));
+  for (const [name, miss] of [
+    [t('развал'), ws.filter(w => !has('camber_' + w.key))],
+    [t('схождение'), ws.filter(w => !has('toe_' + w.key) && !has(w.front ? 'front_total_toe' : 'rear_total_toe'))],
+  ]) {
     if (!miss.length) continue;
-    parts.push(miss.length === 4 ? t('{what} всех колёс', { what: name }) : `${name}: ${miss.map(w => w.name.toLowerCase()).join(', ')}`);
+    parts.push(miss.length === ws.length ? t('{what} всех колёс', { what: name }) : `${name} (${miss.map(w => w.name.toLowerCase()).join(', ')})`);
   }
   return parts.join('; ');
 }
 
+const note = k => ((state.session && state.session.notes) || {})[k];
+
+// Человек решил сам, и больше об этом не спрашиваем: enough — одного развала
+// или одной оси достаточно, rough — грубого замера телефоном тоже.
+function decided(key) {
+  saveJob({ notes: { ...((state.session && state.session.notes) || {}), [key]: '1' } });
+  render();
+}
+
+// Есть ли на экране показания телефона, чей браузер округляет датчик.
+const anyRough = P => Object.values(P).some(p => p.has && p.rough);
+
 function nextStep() {
   const f = state.frame, ss = state.session || {};
-  if (!f || !f.measured || !state.connected) return null;
+  if (!f || !state.connected) return null;
+  // Числа ввели, а на экране пусто: сказать, чего им не хватает.
+  const wait = ss.sim_running ? '' : awaited();
+  if (wait === 'rim') {
+    return { text: t('Вы ввели миллиметры, но размер обода не указан — в градусы их не перевести.'), btn: t('Вписать обод'), run: () => askRim() };
+  }
+  if (wait === 'tyre') {
+    return { text: t('Вы измерили схождение рулеткой, но размер шины не указан — в градусы его не перевести.'),
+      btn: t('К замеру'), run: () => { setMethod('manual'); go('measure'); } };
+  }
+  if (!f.measured) return null;
   const P = f.params;
-  const all4 = WHEELS.every(w => P['camber_' + w.key] && P['camber_' + w.key].has && P['toe_' + w.key] && P['toe_' + w.key].has);
   if (!f.has_limits) {
     return { text: t('Допуски не заданы — выберите автомобиль или ориентир по классу, и программа покажет, что в норме, а что нет.'),
       btn: t('Выбрать автомобиль'), run: () => go('vehicle') };
   }
-  if (all4 && !ss.has_before) {
-    return { text: t('Все колёса измерены. Прежде чем крутить, сделайте снимок «до» — он нужен для протокола.'),
+  const list = note('enough') ? '' : missing(P);
+  if (!ss.has_before) {
+    if (list) {
+      return { text: t('Ещё не измерено — {list}. Сначала измерьте всё, что собирались, и только потом крутите.', { list }),
+        btn: t('К замеру'), run: () => go('measure'), alt: { btn: t('Больше не мерю'), run: () => decided('enough') } };
+    }
+    if (anyRough(P) && !note('rough')) {
+      return { text: t('Всё измерено, но телефоном — грубо: его браузер округляет датчик наклона, развал может ошибаться на 0,5°, кастер — на 1°. Точно меряет та же страница, открытая в Firefox.'),
+        btn: t('Как открыть'), run: () => openPhone(), alt: { btn: t('Оставить так'), run: () => decided('rough') } };
+    }
+    return { text: t('Всё измерено. Прежде чем крутить, сделайте снимок «до» — с ним в отчёте будет видно, что изменилось.'),
       btn: t('Снимок «до» (F5)'), run: () => snapshot('before') };
   }
   const bad = ORDER.filter(k => P[k] && P[k].has && P[k].status === 'bad');
@@ -343,54 +410,49 @@ function nextStep() {
     const p = P[key];
     const info = ss.params && ss.params[key];
     const what = info ? info.label : shortLabel(key);
-    const rimMM = inches(ss.rim_diameter_in || 0);
-    const gap = fmtGap(key, -p.deviation, state.units, rimMM);
+    const gap = fmtGap(key, -p.deviation, state.units, rimMM());
     const text = adjustableHere(key)
       ? t('Сейчас регулируйте: {what} — до допуска {v}.', { what, v: gap })
       : t('{what} вне допуска на {v} и штатно не регулируется — ищите износ или деформацию.', { what, v: gap });
     return { cls: 'bad', text: bad.length > 1 ? `${text} ${t('Всего вне допуска: {n}.', { n: bad.length })}` : text,
       btn: t('Как регулировать'), run: () => pick(key) };
   }
-  if (!all4) {
-    return { text: t('Не измерено: {list}. Для протокола нужны развал и схождение всех четырёх колёс.', { list: missingList(P) }),
-      btn: t('К замеру'), run: () => go('measure') };
-  }
   if (!ss.has_after) {
+    const after = { btn: t('Снимок «после» (F5)'), run: () => snapshot('after') };
+    if (list) {
+      return { text: t('Измеренное — в допуске. Ещё не измерено: {list}.', { list }), btn: t('К замеру'), run: () => go('measure'), alt: after };
+    }
+    if (f.overall !== 'good' && f.overall !== 'marginal') {
+      return { text: t('Для измеренных углов допусков нет — сверьте их с руководством. Закончили — сделайте снимок «после».'), ...after,
+        alt: { btn: t('Отчёт (F6)'), run: () => go('report') } };
+    }
     return { cls: 'good', text: f.overall === 'marginal'
       ? t('Все углы в допуске, некоторые — у границы: их можно подвести ближе к номиналу. Или сделайте снимок «после».')
-      : t('Все углы в допуске. Сделайте снимок «после» — и протокол готов.'),
-      btn: t('Снимок «после» (F5)'), run: () => snapshot('after') };
+      : t('Все углы в допуске. Крутили регулировку — сделайте снимок «после»; не крутили — отчёт уже готов.'),
+      ...after, alt: { btn: t('Отчёт (F6)'), run: () => go('report') } };
   }
-  return { cls: 'good', text: t('Готово: снимки «до» и «после» сделаны, протокол можно печатать.'), btn: t('Протокол (F6)'), run: () => go('report') };
+  return { cls: 'good', text: t('Готово: снимки «до» и «после» сделаны, отчёт можно печатать.'), btn: t('Отчёт (F6)'), run: () => go('report') };
 }
 
-let nextRun = null, nextShown = '';
+let next = null, nextShown = '';
 function renderNext() {
   const el = $('#liveNext', root);
   if (!el) return;
-  const n = nextStep();
-  nextRun = n ? n.run : null;
-  const sig = n ? `${n.cls || ''}|${n.text}|${n.btn}` : '';
+  next = nextStep();
+  const sig = next ? [next.cls, next.text, next.btn, next.alt && next.alt.btn].join('|') : '';
   if (sig === nextShown) return;
   nextShown = sig;
-  el.classList.toggle('hidden', !n);
-  if (!n) return;
-  el.className = 'next-step' + (n.cls ? ' ' + n.cls : '');
-  $('.tx', el).textContent = n.text;
-  $('#liveNextBtn', root).textContent = n.btn;
+  el.classList.toggle('hidden', !next);
+  if (!next) return;
+  el.className = 'next-step' + (next.cls ? ' ' + next.cls : '');
+  $('.tx', el).textContent = next.text;
+  $('#liveNextBtn', root).textContent = next.btn;
+  const alt = $('#liveNextAlt', root);
+  alt.classList.toggle('hidden', !next.alt);
+  alt.textContent = next.alt ? next.alt.btn : '';
 }
 
 const val = (P, k) => (P[k] && P[k].has ? P[k].v : 0);
-
-function srcName(id) {
-  if (!id) return '';
-  if (id === 'sim') return t('демо');
-  if (id === 'manual') return t('вручную');
-  if (id.startsWith('phone')) return t('телефон');
-  if (id.startsWith('sensor:')) return t('датчик');
-  if (id === 'optical' || id === 'camera-live') return t('камера');
-  return id;
-}
 
 // ── Боковая панель: как регулировать выбранный угол ─────────────────
 
@@ -479,11 +541,12 @@ export function openParam(key, refresh = false) {
     <div class="big" id="dBig"></div>
     <div class="target" id="dTarget"></div>
     <div class="togo" id="dTogo"></div>
+    <div class="warn hidden" id="dRough"><b>${t('≈ Показание грубое.')}</b> ${t('Браузер телефона округляет датчик наклона, поэтому развал может ошибаться на 0,5°, а кастер — на 1°. Точно меряет та же страница, открытая в Firefox (Android) или Safari (iPhone).')}</div>
     ${simAdjustable ? `
       <div class="sect"><h3>${t('Демонстрация: крутим регулировку')}</h3>
         <div class="adj-btns">
-          <button class="btn" data-adj="-0.25">−0°15′</button><button class="btn" data-adj="-0.05">−0°03′</button>
-          <button class="btn" data-adj="0.05">+0°03′</button><button class="btn" data-adj="0.25">+0°15′</button>
+          <button class="btn" data-repeat data-adj="-0.25">−0°15′</button><button class="btn" data-repeat data-adj="-0.05">−0°03′</button>
+          <button class="btn" data-repeat data-adj="0.05">+0°03′</button><button class="btn" data-repeat data-adj="0.25">+0°15′</button>
         </div>
         <p class="muted" style="text-align:center;font-size:12.5px">${t('Или стрелками ← → на клавиатуре (с Shift — крупнее). Обратите внимание: кастер и развал тянут за собой схождение.')}</p>
       </div>` : ''}
@@ -547,8 +610,8 @@ function updateParam(key) {
   const ss = state.session;
   const p = f && f.params[key];
   const units = state.units;
-  const rimMM = ss ? inches(ss.rim_diameter_in || 0) : 0;
-  const fmt = d => specValue(key, d, units, rimMM);
+  const rim = rimMM();
+  const fmt = d => specValue(key, d, units, rim);
   const status = !p || !p.has ? 'none' : p.status;
   const set = (id, v) => { const el = $(id, b); if (el) el.innerHTML = v; };
 
@@ -559,7 +622,7 @@ function updateParam(key) {
   big.textContent = (g ? g + ' ' : '') + fmtParam(key, p, units);
   const target = $('#dTarget', b);
   target.className = 'target' + (p && p.spec ? '' : ' muted');
-  target.textContent = p && p.spec ? t('норма {range} · номинал {nom}', { range: fmtRangeParam(key, p.spec, units, rimMM), nom: fmt(p.spec.nominal) }) : t('допуск не задан');
+  target.textContent = p && p.spec ? t('норма {range} · номинал {nom}', { range: fmtRangeParam(key, p.spec, units, rim), nom: fmt(p.spec.nominal) }) : t('допуск не задан');
 
   const togo = $('#dTogo', b);
   if (p && p.has && p.spec) {
@@ -572,6 +635,7 @@ function updateParam(key) {
     togo.innerHTML = `${arrow}<span>${t('до номинала {v}', { v: fmt(d) })}</span>`;
   } else togo.style.display = 'none';
 
+  $('#dRough', b).classList.toggle('hidden', !(p && p.has && p.rough));
   const help = $('#dHelp', b);
   if (help) {
     const hs = prefs.helper[helperKey(key)] || {};
@@ -591,7 +655,7 @@ function updateParam(key) {
     }
     help.innerHTML = txt;
   }
-  set('#dSrc', p && p.src ? t('Источник: {s}', { s: esc(srcName(p.src)) }) : '');
+  set('#dSrc', p && p.src ? t('Источник: {s}', { s: esc(srcName(p.src)) }) + (p.held ? ` · ${t('записано {age}', { age: fmtAge(p.age_s || 0) })}` : '') : '');
   drawerExtras(key);
 }
 
@@ -618,6 +682,8 @@ function drawerExtras(key) {
         ? t('Схождение колёс разное (разница {d}): при езде прямо руль будет повёрнут ВЛЕВО.', { d: split })
         : t('Схождение колёс разное (разница {d}): при езде прямо руль будет повёрнут ВПРАВО.', { d: split })}
         ${t('Выставьте руль прямо, зафиксируйте и доведите каждое колесо до его номинала — тогда обе половины схождения равны и руль встанет ровно.')}</div>`;
+  } else if (key === 'front_total_toe' && has(key)) {
+    ch = `<div class="note">${t('Измерена только сумма. Ровно ли стоит руль, покажет поездка: на прямой он повёрнут влево — убавьте схождение левому колесу и на столько же прибавьте правому, вправо — наоборот. Сумма не изменится.')}</div>`;
   }
   // SAI: разница слева и справа больше 1° — погнутая деталь (бюллетень
   // Hyundai 20-SS-001H). Из замера с поворотом SAI неточен — честно об этом.
@@ -632,7 +698,7 @@ function drawerExtras(key) {
       ch += `<div class="ok-box">✓ ${t('SAI слева и справа различается меньше чем на 1° — по этому признаку детали не погнуты.')}</div>`;
     }
   }
-  if (center.innerHTML !== ch) center.innerHTML = ch;
+  put(center, ch);
   center.classList.toggle('hidden', !ch);
 
   // Замечания замера кастера — что заметил расчёт (биение, мало поворота,
@@ -640,7 +706,7 @@ function drawerExtras(key) {
   const notes = $('#dNotes', b);
   const ws = (kind === 'caster' || kind === 'sai' || kind === 'front_cross_caster') ? (f.warnings || []) : [];
   const nh = ws.length ? `<h3>${t('Замечания к замеру')}</h3><ul class="plain warn" style="padding-left:28px">${[...new Set(ws)].map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '';
-  if (notes.innerHTML !== nh) notes.innerHTML = nh;
+  put(notes, nh);
   notes.classList.toggle('hidden', !nh);
 }
 

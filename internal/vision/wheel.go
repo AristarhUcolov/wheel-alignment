@@ -11,6 +11,7 @@ import (
 // FrameResult is one processed photograph of a wheel target.
 type FrameResult struct {
 	Index     int     `json:"index"`
+	Name      string  `json:"name,omitempty"`
 	OK        bool    `json:"ok"`
 	RMSPx     float64 `json:"rms_px,omitempty"`
 	Ambiguous bool    `json:"ambiguous,omitempty"`
@@ -57,7 +58,7 @@ type SpinAxisResult struct {
 // of the optical method over a bubble gauge: the target does not need to be
 // mounted accurately, because it is the axis it turns *about* that is measured,
 // not the target itself.
-func WheelSpinAxis(cam Camera, target Target, imgs []*Gray, opt DetectOptions) (SpinAxisResult, error) {
+func WheelSpinAxis(cam Camera, target Target, pics Pictures, opt DetectOptions) (SpinAxisResult, error) {
 	if err := target.Validate(); err != nil {
 		return SpinAxisResult{}, err
 	}
@@ -67,9 +68,13 @@ func WheelSpinAxis(cam Camera, target Target, imgs []*Gray, opt DetectOptions) (
 	var poses []geom.Pose
 	var normals []geom.Vec3
 
-	for i, img := range imgs {
-		fr := FrameResult{Index: i}
-		_, pnp, err := DetectAndSolve(img, cam, opt)
+	for i, name := range pics.Names {
+		fr := FrameResult{Index: i, Name: name}
+		img, err := pics.Load(i)
+		var pnp PnPResult
+		if err == nil {
+			_, pnp, err = DetectAndSolve(img, cam, opt)
+		}
 		if err != nil {
 			fr.Error = err.Error()
 			res.Frames = append(res.Frames, fr)
@@ -86,7 +91,7 @@ func WheelSpinAxis(cam Camera, target Target, imgs []*Gray, opt DetectOptions) (
 	res.Used = len(poses)
 	if len(poses) < 3 {
 		return res, fmt.Errorf(i18n.T("%w: распознано только %d кадров из %d, а для оси нужно минимум 3 с поворотом колеса между ними"),
-			ErrTooFewViews, len(poses), len(imgs))
+			ErrTooFewViews, len(poses), len(pics.Names))
 	}
 
 	fit, err := geom.FitRotationAxis(poses)

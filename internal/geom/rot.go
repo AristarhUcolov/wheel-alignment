@@ -122,3 +122,14 @@ func AverageRotations(rs []Mat3) Mat3 {
 	}
 	return Orthonormalize(sum.Scale(1 / float64(len(rs))))
 }
+
+// AveragePoses averages several estimates of one pose.
+func AveragePoses(ps []Pose) Pose {
+	rots := make([]Mat3, len(ps))
+	var tr Vec3
+	for i, p := range ps {
+		rots[i] = p.R
+		tr = tr.Add(p.T)
+	}
+	return Pose{R: AverageRotations(rots), T: tr.Scale(1 / float64(len(ps)))}
+}

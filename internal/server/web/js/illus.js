@@ -132,12 +132,12 @@ const ILLUS = {
       <line x1="${r1(up[0])}" y1="${r1(up[1])}" x2="${r1(lo[0])}" y2="${r1(lo[1])}" stroke="var(--blue)" stroke-width="4" stroke-linecap="round"/>
       <circle cx="${r1(up[0])}" cy="${r1(up[1])}" r="6" fill="var(--blue)"/><circle cx="${r1(lo[0])}" cy="${r1(lo[1])}" r="6" fill="var(--blue)"/>
       ${arc(cx, cy, 58, 0, saiA, 'var(--blue)')}${arc(cx, cy, 72, -camberA, saiA)}
-      ${tx(176, 36, t('SAI — наклон оси'), { anchor: 'start', color: 'var(--blue)' })}
-      ${tx(176, 56, t('к центру машины →'), { anchor: 'start', size: 11 })}
-      ${tx(176, 112, t('включённый угол ='), { anchor: 'start', color: 'var(--amber)' })}
-      ${tx(176, 128, t('SAI + развал'), { anchor: 'start', color: 'var(--amber)' })}
-      ${tx(176, 152, t('не регулируется: разница —'), { anchor: 'start', size: 11 })}
-      ${tx(176, 166, t('признак погнутой детали'), { anchor: 'start', size: 11 })}`);
+      ${tx(170, 36, t('SAI — наклон оси'), { anchor: 'start', color: 'var(--blue)' })}
+      ${tx(170, 56, t('к центру машины →'), { anchor: 'start', size: 11 })}
+      ${tx(170, 112, t('включённый угол ='), { anchor: 'start', color: 'var(--amber)' })}
+      ${tx(170, 128, t('SAI + развал'), { anchor: 'start', color: 'var(--amber)' })}
+      ${tx(170, 152, t('не регулируется: разница —'), { anchor: 'start', size: 11 })}
+      ${tx(170, 166, t('признак погнутой детали'), { anchor: 'start', size: 11 })}`);
   },
 
   thrust() {
@@ -209,7 +209,7 @@ const ILLUS = {
       <rect x="136" y="12" width="48" height="12" rx="6" fill="var(--panel2)" stroke="var(--blue)" stroke-width="2"/>
       <circle cx="160" cy="18" r="4" fill="var(--green)"/>
       <line x1="160" y1="128" x2="160" y2="160" stroke="var(--amber)" stroke-width="7" stroke-linecap="round"/>
-      ${tx(126, 22, t('уровень:'), { anchor: 'end', size: 11, color: 'var(--blue)' })}${tx(126, 36, t('пузырёк в центре'), { anchor: 'end', size: 11, color: 'var(--blue)' })}
+      ${tx(126, 16, t('уровень:'), { anchor: 'end', size: 11, color: 'var(--blue)' })}${tx(116, 30, t('пузырёк в центре'), { anchor: 'end', size: 11, color: 'var(--blue)' })}
       ${tx(174, 148, t('упор в сиденье'), { anchor: 'start', size: 11, color: 'var(--amber)' })}${tx(174, 162, t('или ремень'), { anchor: 'start', size: 11, color: 'var(--amber)' })}`);
   },
 
@@ -267,14 +267,52 @@ const ILLUS = {
   // ── Замер ────────────────────────────────────────────────────────
   bar() {
     return svg(320, 200, t('Планка на закраинах обода'),
-      `${wheelSide(110, 100, 86)}
+      `<g transform="translate(-8 -6) scale(.95)">${wheelSide(110, 100, 86)}
       <rect x="104" y="36" width="12" height="128" rx="3" fill="var(--amber)" opacity=".85"/>
       <rect x="90" y="74" width="40" height="52" rx="6" fill="var(--panel)" stroke="var(--text)" stroke-width="2"/>
-      ${ok(132, 41)}${ok(132, 159)}
-      ${tx(150, 28, t('касается закраин обода'), { anchor: 'start', color: 'var(--green)', size: 12 })}
-      ${tx(206, 98, t('угломер или'), { anchor: 'start', size: 11 })}${tx(206, 112, t('телефон на планке'), { anchor: 'start', size: 11 })}
-      ${no(210, 158)}${tx(226, 162, t('не на шину'), { anchor: 'start', color: 'var(--red)', size: 12 })}
+      ${ok(132, 41)}${ok(132, 159)}</g>
+      ${tx(154, 20, t('касается закраин обода'), { anchor: 'start', color: 'var(--green)', size: 12 })}
+      ${tx(194, 84, t('угломер или'), { anchor: 'start', size: 11 })}${tx(194, 98, t('телефон на планке'), { anchor: 'start', size: 11 })}
+      ${no(200, 144)}${tx(216, 148, t('не на шину'), { anchor: 'start', color: 'var(--red)', size: 12 })}
       ${tx(160, 196, t('шина мягкая и выпуклая — замер по ней неверен'), { size: 11 })}`);
+  },
+
+  // Отвес висит снаружи; линейкой — до закраины обода вверху и внизу.
+  plumb() {
+    const cx = 132, cy = 104, a = 8, sx = 52;
+    // Край обода на стороне отвеса, повёрнутый вместе с колесом.
+    const edge = y => [cx - 17 * Math.cos(rad(a)) - y * Math.sin(rad(a)), cy - 17 * Math.sin(rad(a)) + y * Math.cos(rad(a))];
+    const [tx1, ty1] = edge(-46), [bx1, by1] = edge(46);
+    const gap = (x, y, color) => `<line x1="${sx + 2}" y1="${r1(y)}" x2="${r1(x)}" y2="${r1(y)}" stroke="${color}" stroke-width="3"/><circle cx="${r1(x)}" cy="${r1(y)}" r="4" fill="${color}"/>`;
+    return svg(320, 200, t('Развал отвесом'),
+      `<line x1="10" y1="180" x2="196" y2="180" stroke="var(--line2)" stroke-width="2"/>
+      <path d="M${sx - 26} 18 H172 Q188 18 190 34 V44" fill="none" stroke="var(--car-line)" stroke-width="5" stroke-linecap="round"/>
+      ${tyre(cx, cy, 34, 140, a, `<line x1="-17" y1="-46" x2="-17" y2="46" stroke="var(--hub)" stroke-width="5"/>`)}
+      <line x1="${sx}" y1="18" x2="${sx}" y2="152" stroke="var(--blue)" stroke-width="2"/>
+      <polygon points="${sx - 6},150 ${sx + 6},150 ${sx},168" fill="var(--blue)"/>
+      ${gap(tx1, ty1, 'var(--amber)')}${gap(bx1, by1, 'var(--amber)')}
+      ${tx(sx + 32, ty1 - 7, t('верх'), { size: 11, color: 'var(--amber)', weight: 600 })}${tx(sx + 12, by1 + 16, t('низ'), { anchor: 'start', size: 11, color: 'var(--amber)', weight: 600 })}
+      ${tx(204, 74, t('вверху дальше —'), { anchor: 'start', size: 11 })}${tx(204, 88, t('развал минус'), { anchor: 'start', size: 12, color: 'var(--text)', weight: 600 })}
+      ${tx(204, 116, t('внизу дальше —'), { anchor: 'start', size: 11 })}${tx(204, 130, t('развал плюс'), { anchor: 'start', size: 12, color: 'var(--text)', weight: 600 })}
+      ${tx(160, 196, t('нитка не касается шины; угол на схеме увеличен'), { size: 11 })}`);
+  },
+
+  // Одни и те же метки: сначала спереди, потом сзади.
+  tape() {
+    const a = 6, cy = 100, xl = 66, xr = 254;
+    const at = (cx, ang, y) => [cx - y * Math.sin(rad(ang)), cy + y * Math.cos(rad(ang))];
+    const f1 = at(xl, a, -42), f2 = at(xr, -a, -42), b1 = at(xl, a, 42), b2 = at(xr, -a, 42);
+    const span = (p, q, color) => `<line x1="${r1(p[0])}" y1="${r1(p[1])}" x2="${r1(q[0])}" y2="${r1(q[1])}" stroke="${color}" stroke-width="2.5"/>
+      <circle cx="${r1(p[0])}" cy="${r1(p[1])}" r="5" fill="${color}"/><circle cx="${r1(q[0])}" cy="${r1(q[1])}" r="5" fill="${color}"/>`;
+    return svg(320, 200, t('Схождение рулеткой: между колёсами'),
+      `${frontUp(160, 16)}
+      <rect x="84" y="96" width="152" height="8" rx="3" fill="var(--car-line)"/>
+      ${tyre(xl, cy, 22, 88, a)}${tyre(xr, cy, 22, 88, -a)}
+      ${span(f1, f2, 'var(--amber)')}${span(b1, b2, 'var(--blue)')}
+      ${tx(160, f1[1] - 8, t('1. метки спереди'), { size: 12, color: 'var(--amber)', weight: 600 })}
+      ${tx(160, 80, t('прокатить на пол-оборота:'), { size: 11 })}${tx(160, 122, t('те же метки уйдут назад'), { size: 11 })}
+      ${tx(160, b1[1] + 17, t('2. метки сзади'), { size: 12, color: 'var(--blue)', weight: 600 })}
+      ${tx(160, 188, t('сзади больше, чем спереди, — схождение'), { size: 11, color: 'var(--text)' })}`);
   },
 
   strings() {
@@ -298,8 +336,8 @@ const ILLUS = {
       ${tx(cx, 162, label, { size: 11, color: 'var(--text)' })}`;
     return svg(320, 172, t('Биение диска: замер и пол-оборота'),
       `${w(80, 'top', t('1. метка сверху — замер'))}${w(240, 'bottom', t('2. метка снизу — замер'))}
-      ${arrow(140, 74, 180, 74, 'var(--blue)', 3)}${tx(160, 50, t('прокатить'), { size: 11, color: 'var(--blue)' })}
-      ${tx(160, 63, t('½ оборота'), { size: 11, color: 'var(--blue)' })}`);
+      ${arrow(140, 74, 180, 74, 'var(--blue)', 3)}${tx(160, 34, t('прокатить'), { size: 11, color: 'var(--blue)' })}
+      ${tx(160, 48, t('½ оборота'), { size: 11, color: 'var(--blue)' })}`);
   },
 
   // Руль влево — какое колесо куда. dir: 'left' | 'right'.
@@ -417,6 +455,8 @@ const CAPTION = () => ({
   dryPark: t('Так находят люфт в рулевых тягах и наконечниках, рейке, маятниковом рычаге (методика ASE).'),
   bar: t('Угломер и телефон прикладывают к ровной планке, лежащей на закраинах обода.'),
   strings: t('Расстояния меряют на высоте центра ступицы. Выше или ниже — к схождению подмешивается развал.'),
+  plumb: t('Отвес не нужно калибровать: нитка висит вертикально сама. Полмиллиметра на ободе 15″ — это около 4 минут угла.'),
+  tape: t('Метки одни и те же, поэтому биение дисков и шин замеру не мешает. Обе — на высоте центра колеса.'),
   runout: t('Два замера в одном месте обода через пол-оборота: их среднее — настоящий развал, разница — биение диска.'),
   steer: t('«Наружу» для левого колеса — руль влево, для правого — вправо.'),
   tieRod: t('Не знаете, где тяга, — поверните на четверть оборота и смотрите на стрелку: экран ответит быстрее любой схемы.'),

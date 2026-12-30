@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"time"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
 	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
+	"github.com/AristarhUcolov/wheel-alignment/internal/live"
 	"github.com/AristarhUcolov/wheel-alignment/internal/measure"
 	"github.com/AristarhUcolov/wheel-alignment/internal/specs"
 	"github.com/AristarhUcolov/wheel-alignment/internal/vision"
@@ -41,9 +42,10 @@ type OpticalAlignResponse struct {
 	Optical []WheelOpticalInfo `json:"optical"`
 }
 
-// opticalAlign performs a complete four-wheel optical alignment: every wheel's
-// frames registered against a floor reference board, the reference boards linked
-// to one another, and the whole assembled into a normal alignment report.
+// opticalAlign performs a complete optical alignment: every wheel's frames
+// registered against a floor reference board, the reference boards linked to one
+// another, and the whole assembled into a normal alignment report. A job on one
+// axle, or a trailer, needs the two wheels of that axle and nothing else.
 func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(maxUpload); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("%s: %w", i18n.T("не удалось прочитать загруженные снимки"), err))
@@ -51,18 +53,14 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 	}
 	form := r.MultipartForm
 
-	cam, err := cameraFromForm(form)
+	cam, err := s.photoCamera(form)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	wheelTarget, err := targetFromPrefix(form, "wheel_")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("%s: %w", i18n.T("мишень на колесе"), err))
-		return
-	}
 
-	// Reference boards, described as ref0_*, ref1_*, …
+	// Reference boards, described as ref0_*, ref1_*, … or else those the
+	// program prints.
 	var refs []vision.Target
 	for i := 0; ; i++ {
 		prefix := fmt.Sprintf("ref%d_", i)
@@ -77,15 +75,33 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 		refs = append(refs, t)
 	}
 	if len(refs) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New(
-			i18n.T("не описана ни одна напольная мишень — без неё колёса невозможно свести в одну систему координат")))
-		return
+		_, refs = s.optLive.boards()
 	}
 
-	// Link the reference boards, when there is more than one.
-	toRoot := map[int]geom.Pose{0: geom.IdentityPose()}
+	s.sess.mu.Lock()
+	scope, turn, rimIn := s.sess.scope, s.sess.turn, s.sess.rimIn
+	s.sess.mu.Unlock()
+	var wheels []align.Position
+	refOf := map[align.Position]int{}
+	for _, p := range align.AllPositions {
+		if !scope.Has(p) {
+			continue
+		}
+		wheels = append(wheels, p)
+		if i := formInt(form, "ref_"+p.String()); i > 0 && i < len(refs) {
+			refOf[p] = i
+		}
+	}
+
+	// Link the reference boards, when there is more than one. One axle seen
+	// with one board has nothing to link, however many are described.
+	root0, link := 0, len(refs) > 1
+	if a := refOf[wheels[0]]; scope != live.ScopeAll && a == refOf[wheels[1]] {
+		root0, link = a, false
+	}
+	toRoot := map[int]geom.Pose{root0: geom.IdentityPose()}
 	var linkWarnings []string
-	if len(refs) > 1 {
+	if link {
 		linkFiles := form.File["images_link"]
 		if len(linkFiles) == 0 {
 			writeErr(w, http.StatusBadRequest, errors.New(
@@ -93,10 +109,13 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 					"где видно сразу две мишени")))
 			return
 		}
-		sort.Slice(linkFiles, func(i, j int) bool { return linkFiles[i].Filename < linkFiles[j].Filename })
-		linkImgs, _, failed := decodeUploads(linkFiles)
+		linkPhotos := openPhotos(linkFiles)
+		if err := fits(cam, linkPhotos); err != nil {
+			writeErr(w, http.StatusUnprocessableEntity, err)
+			return
+		}
 
-		link, err := vision.LinkReferences(cam, refs, linkImgs, vision.DetectOptions{})
+		link, err := vision.LinkReferences(cam, refs, pictures(linkPhotos), vision.DetectOptions{})
 		if err != nil {
 			writeErr(w, http.StatusUnprocessableEntity, err)
 			return
@@ -105,16 +124,13 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 			toRoot[k] = v
 		}
 		linkWarnings = link.Warnings
-		for _, f := range failed {
-			linkWarnings = append(linkWarnings, i18n.F("Связующий снимок не прочитан — %s", f))
-		}
 	}
 
 	// Register each wheel against its reference board and bring it to the root.
 	inRoot := map[align.Position]vision.RegisteredWheel{}
 	infos := make([]WheelOpticalInfo, 0, 4)
 
-	for _, p := range align.AllPositions {
+	for _, p := range wheels {
 		files := form.File["images_"+p.String()]
 		if len(files) < 3 {
 			writeErr(w, http.StatusBadRequest, errors.New(i18n.F(
@@ -122,15 +138,19 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 				p.Label(), len(files))))
 			return
 		}
-		sort.Slice(files, func(i, j int) bool { return files[i].Filename < files[j].Filename })
-		imgs, _, failed := decodeUploads(files)
-
-		refIdx := formInt(form, "ref_"+p.String())
-		if refIdx < 0 || refIdx >= len(refs) {
-			refIdx = 0
+		photos := openPhotos(files)
+		if err := fits(cam, photos); err != nil {
+			writeErr(w, http.StatusUnprocessableEntity, fmt.Errorf("%s: %w", p.Label(), err))
+			return
+		}
+		board, err := s.wheelBoard(form, p, "wheel_")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("%s — %s: %w", i18n.T("мишень на колесе"), p.Label(), err))
+			return
 		}
 
-		reg, err := vision.RegisterWheel(cam, wheelTarget, refs[refIdx], imgs, vision.DetectOptions{})
+		refIdx := refOf[p]
+		reg, err := vision.RegisterWheel(cam, board, refs[refIdx], pictures(photos), vision.DetectOptions{})
 		if err != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"error":    fmt.Sprintf("%s: %v", p.Label(), err),
@@ -149,20 +169,20 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 		}
 		inRoot[p] = reg.InFrameOf(root)
 
-		warns := append([]string(nil), reg.Warnings...)
-		for _, f := range failed {
-			warns = append(warns, i18n.F("Снимок не прочитан — %s", f))
-		}
 		infos = append(infos, WheelOpticalInfo{
 			Position: p.String(), PositionRU: p.Label(),
 			Used: reg.Used, Total: len(files),
 			RunoutDeg: round4(reg.RunoutDeg), SweepDeg: round4(reg.SweepDeg),
 			AxisResidualMM: round4(reg.AxisResidualMM),
-			Reference:      refIdx, Frames: reg.Frames, Warnings: warns,
+			Reference:      refIdx, Frames: reg.Frames, Warnings: reg.Warnings,
 		})
 	}
 
+	// For the millimetres of toe in the answer; the angles do not need it.
 	rimMM := align.Inches(formFloat(form, "rim_diameter_in"))
+	if rimMM <= 0 {
+		rimMM = align.Inches(rimIn)
+	}
 	var spec *specs.Spec
 	if id := formValue(form, "spec_id"); id != "" {
 		if sp, ok := s.db.Get(id); ok {
@@ -176,11 +196,13 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if rimMM <= 0 {
-		rimMM = align.Inches(15)
+	sess := measure.OpticalSession{Wheels: inRoot, RimDiameterMM: rimMM}
+	var res align.Result
+	if scope == live.ScopeAll {
+		res, err = sess.Result()
+	} else {
+		res, err = sess.Axle(scope == live.ScopeFront)
 	}
-
-	res, err := measure.OpticalSession{Wheels: inRoot, RimDiameterMM: rimMM}.Result()
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err)
 		return
@@ -189,12 +211,21 @@ func (s *Server) opticalAlign(w http.ResponseWriter, r *http.Request) {
 	res.Warnings = append(res.Warnings, cam.Warnings()...)
 
 	// The measurement also goes to the live screen, so that adjusting can
-	// start from it and the before/after report can be taken from it.
-	s.pushResult(res, opticalSource, opticalName)
+	// start from it and the before/after report can be taken from it. The
+	// photographs took minutes to work out: another car may be on the stand by
+	// now, and they are not of that one.
 	s.sess.mu.Lock()
-	s.sess.optical = &res
-	s.saveJobLocked()
+	same := s.sess.turn == turn
+	if same {
+		s.pushResult(res, opticalSource, opticalName)
+		s.sess.optical, s.sess.opticalAt = &res, time.Now()
+		s.saveJobLocked()
+	}
 	s.sess.mu.Unlock()
+	if !same {
+		writeErr(w, http.StatusConflict, errors.New(i18n.T("Пока шёл расчёт, на стенд поставили другую машину. Этот замер — не её, и на экран он не передан.")))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, OpticalAlignResponse{
 		Result:  res,

@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "spec_id": "vaz-2101-2107-classic",
+  "front_suspension": "double_wishbone_ball",
+  "rear_suspension": "live_axle_links",
+  "rim_diameter_in": 13,
+  "track_front_mm": 1365,
+  "track_rear_mm": 1321,
+  "before": {
+    "label": "before",
+    "time": "2026-11-25T18:20:00+03:00",
+    "result": {
+      "wheels": {
+        "FL": {
+          "pos": 0,
+          "pos_name": "FL",
+          "position_ru": "Переднее левое",
+          "camber": 0.4,
+          "toe_geometric": 0.2429,
+          "toe_thrust": 0.2342,
+          "toe_mm": 1.3499991436010856,
+          "caster": 4.0405,
+          "sai": -9.7717,
+          "included_angle": -9.3717,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "FR": {
+          "pos": 1,
+          "pos_name": "FR",
+          "position_ru": "Переднее правое",
+          "camber": -0.3,
+          "toe_geometric": 0.2082,
+          "toe_thrust": 0.2169,
+          "toe_mm": 1.2500006775533707,
+          "caster": 4.1537,
+          "sai": 0.9072,
+          "included_angle": 0.6072,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "RL": {
+          "pos": 2,
+          "pos_name": "RL",
+          "position_ru": "Заднее левое",
+          "camber": 0.05,
+          "toe_geometric": 0.0347,
+          "toe_thrust": 0.0347,
+          "toe_mm": 0.2000000000000029,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "RR": {
+          "pos": 3,
+          "pos_name": "RR",
+          "position_ru": "Заднее правое",
+          "camber": -0.1,
+          "toe_geometric": 0.0174,
+          "toe_thrust": 0.0174,
+          "toe_mm": 0.09999999999999432,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        }
+      },
+      "front": {
+        "total_toe": 0.4511,
+        "total_toe_mm": 2.600040062235885,
+        "cross_camber": 0.7,
+        "cross_caster": -0.1132,
+        "setback_mm": 0,
+        "setback_angle": 0,
+        "track_mm": 1365
+      },
+      "rear": {
+        "total_toe": 0.0521,
+        "total_toe_mm": 0.30000005502970317,
+        "cross_camber": 0.15,
+        "setback_mm": 0,
+        "setback_angle": 0,
+        "track_mm": 1321
+      },
+      "thrust_angle": 0.0087,
+      "has_dimensions": true,
+      "wheelbase_left_mm": 0,
+      "wheelbase_right_mm": 0,
+      "wheelbase_diff_mm": 0,
+      "track_diff_mm": 44,
+      "axle_offset_mm": 0,
+      "reference": {
+        "mode": "live",
+        "road_plane_rms_mm": 0
+      },
+      "warnings": [
+        "Включённый угол (SAI + развал) слева и справа отличается более чем на 1° — это признак погнутой стойки, поворотного кулака или рычага, а не ошибки регулировки.",
+        "SAI рассчитан из изменения развала при повороте: погрешность замеров усиливается примерно в 17 раз (при повороте на 20°). Пользуйтесь им только для сравнения левого и правого борта — разница выдаёт погнутую деталь. Как точное значение не используйте.",
+        "SAI рассчитан из изменения развала при повороте: погрешность замеров усиливается примерно в 18 раз (при повороте на 19°). Пользуйтесь им только для сравнения левого и правого борта — разница выдаёт погнутую деталь. Как точное значение не используйте."
+      ]
+    }
+  },
+  "after": {
+    "label": "after",
+    "time": "2026-11-25T19:05:00+03:00",
+    "result": {
+      "wheels": {
+        "FL": {
+          "pos": 0,
+          "pos_name": "FL",
+          "position_ru": "Переднее левое",
+          "camber": 0.4,
+          "toe_geometric": 0.2429,
+          "toe_thrust": 0.2342,
+          "toe_mm": 1.3499991436010856,
+          "caster": 4.0405,
+          "sai": -9.7717,
+          "included_angle": -9.3717,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "FR": {
+          "pos": 1,
+          "pos_name": "FR",
+          "position_ru": "Переднее правое",
+          "camber": 0.4,
+          "toe_geometric": 0.2082,
+          "toe_thrust": 0.2169,
+          "toe_mm": 1.2500006775533707,
+          "caster": 4.2025,
+          "sai": -12.3658,
+          "included_angle": -11.9658,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "RL": {
+          "pos": 2,
+          "pos_name": "RL",
+          "position_ru": "Заднее левое",
+          "camber": 0.05,
+          "toe_geometric": 0.0347,
+          "toe_thrust": 0.0347,
+          "toe_mm": 0.2000000000000029,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        },
+        "RR": {
+          "pos": 3,
+          "pos_name": "RR",
+          "position_ru": "Заднее правое",
+          "camber": -0.1,
+          "toe_geometric": 0.0174,
+          "toe_thrust": 0.0174,
+          "toe_mm": 0.09999999999999432,
+          "quality": {
+            "runout_compensated": false,
+            "runout_magnitude": 0,
+            "pose_rms_px": 0,
+            "frames": 1,
+            "Warnings": null
+          }
+        }
+      },
+      "front": {
+        "total_toe": 0.4511,
+        "total_toe_mm": 2.600040062235885,
+        "cross_camber": 0,
+        "cross_caster": -0.162,
+        "setback_mm": 0,
+        "setback_angle": 0,
+        "track_mm": 1365
+      },
+      "rear": {
+        "total_toe": 0.0521,
+        "total_toe_mm": 0.30000005502970317,
+        "cross_camber": 0.15,
+        "setback_mm": 0,
+        "setback_angle": 0,
+        "track_mm": 1321
+      },
+      "thrust_angle": 0.0087,
+      "has_dimensions": true,
+      "wheelbase_left_mm": 0,
+      "wheelbase_right_mm": 0,
+      "wheelbase_diff_mm": 0,
+      "track_diff_mm": 44,
+      "axle_offset_mm": 0,
+      "reference": {
+        "mode": "live",
+        "road_plane_rms_mm": 0
+      },
+      "warnings": [
+        "Включённый угол (SAI + развал) слева и справа отличается более чем на 1° — это признак погнутой стойки, поворотного кулака или рычага, а не ошибки регулировки.",
+        "SAI рассчитан из изменения развала при повороте: погрешность замеров усиливается примерно в 17 раз (при повороте на 20°). Пользуйтесь им только для сравнения левого и правого борта — разница выдаёт погнутую деталь. Как точное значение не используйте.",
+        "SAI рассчитан из изменения развала при повороте: погрешность замеров усиливается примерно в 18 раз (при повороте на 19°). Пользуйтесь им только для сравнения левого и правого борта — разница выдаёт погнутую деталь. Как точное значение не используйте."
+      ]
+    }
+  },
+  "manual": {
+    "FL": {
+      "wheel": "FL",
+      "camber": 0.5,
+      "camber_180": 0.3,
+      "invert_gauge": false,
+      "toe_front_mm": 102.4,
+      "toe_rear_mm": 101,
+      "sweep_out": 1.2,
+      "sweep_in": -1.55,
+      "half_sweep": 20
+    },
+    "FR": {
+      "wheel": "FR",
+      "camber": 0.4,
+      "camber_180": null,
+      "invert_gauge": false,
+      "toe_front_mm": 101.7,
+      "toe_rear_mm": 100.5,
+      "sweep_out": 1.1,
+      "sweep_in": -1.6,
+      "half_sweep": 19
+    },
+    "RL": {
+      "wheel": "RL",
+      "camber": 0.05,
+      "camber_180": null,
+      "invert_gauge": false,
+      "toe_front_mm": 100.2,
+      "toe_rear_mm": 100
+    },
+    "RR": {
+      "wheel": "RR",
+      "camber": -0.1,
+      "camber_180": null,
+      "invert_gauge": false,
+      "toe_front_mm": 100.1,
+      "toe_rear_mm": 100
+    }
+  },
+  "box": {
+    "lf": "100",
+    "lr": "101",
+    "rf": "99",
+    "rr": "100"
+  },
+  "checks": {
+    "p1": true,
+    "t2": true
+  },
+  "report": {
+    "plate": "А 123 ВС",
+    "odo": "120000",
+    "who": "Иван"
+  },
+  "notes": {
+    "road_drift": "7",
+    "toot_l": "20",
+    "toot_r": "18"
+  }
+}

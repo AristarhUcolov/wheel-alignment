@@ -113,8 +113,21 @@ func TestMissingWheelsAreNotZero(t *testing.T) {
 	if fr.Measured != 1 {
 		t.Errorf("measured count %d, want 1", fr.Measured)
 	}
-	if _, err := h.Result(); err == nil {
-		t.Error("a report was assembled from one wheel")
+	res, err := h.Result()
+	if err != nil {
+		t.Fatalf("one measured wheel gives no report: %v", err)
+	}
+	if len(res.Wheels) != 1 {
+		t.Fatalf("the report holds %d wheels, one was measured", len(res.Wheels))
+	}
+	w := res.Wheels["FL"]
+	if w.NoCamber || !w.NoToe || !near(w.Camber.Deg(), -0.5, 1e-9) {
+		t.Errorf("the report has camber %v (none: %v) and toe (none: %v) for a wheel with camber alone", w.Camber, w.NoCamber, w.NoToe)
+	}
+	for _, p := range specs.Compare(res, guidance(t)).Params {
+		if p.Key != "camber_FL" {
+			t.Errorf("the report lists %s, which nobody has measured", p.Key)
+		}
 	}
 }
 
@@ -144,11 +157,12 @@ func TestSmoothingAndSettling(t *testing.T) {
 		t.Errorf("smoothed value %.4f, want about -0.6", p.Value)
 	}
 
-	// Silence makes it stale — but it stays on screen.
+	// The sensor falls silent. The reading had settled, so it stays as a
+	// finished one; one caught in motion would be stale (see keep_test.go).
 	c.add(5 * time.Second)
 	p = h.Frame().Params["camber_FL"]
-	if !p.Stale || p.Stable || !p.Has {
-		t.Errorf("after 5 s of silence: stale=%v stable=%v has=%v", p.Stale, p.Stable, p.Has)
+	if !p.Has || !p.Held || p.Stale || !near(p.Value, -0.6, 0.01) {
+		t.Errorf("after 5 s of silence: %.4f has=%v held=%v stale=%v", p.Value, p.Has, p.Held, p.Stale)
 	}
 }
 
@@ -277,6 +291,29 @@ func TestSimulatorCouplesToe(t *testing.T) {
 	}
 	if err := s.Adjust("sai_FL", 1); err == nil {
 		t.Error("SAI has no adjuster and must be refused")
+	}
+}
+
+// TestDemonstrationComesBackWhole: stopped and started again, the demonstration
+// shows everything it showed the first time — caster too, though it has not
+// moved since.
+func TestDemonstrationComesBackWhole(t *testing.T) {
+	h := NewHub()
+	s := NewSimulator(h)
+	for start := 1; start <= 2; start++ {
+		for i := 0; i < 3; i++ {
+			s.step(0.05)
+		}
+		fr := h.Frame()
+		for _, k := range []string{"caster_FL", "caster_FR", "sai_FL", "sai_FR", "camber_FL", "toe_RR"} {
+			if !fr.Params[k].Has {
+				t.Errorf("start %d: no %s on the screen", start, k)
+			}
+		}
+		h.Clear(SimSource) // what Stop does
+		if h.Frame().Params["caster_FL"].Has {
+			t.Fatal("the demonstration is over, its caster is still there")
+		}
 	}
 }
 

@@ -2,14 +2,17 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#080d17">
 <title data-t>Датчик — Сход-развал</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
 <style>
   :root { --bg:#080d17; --panel:#111a2c; --panel2:#16223a; --line:#23324d; --text:#e8eef8; --muted:#a3b2c9; --dim:#7787a1;
           --green:#2bd46a; --red:#ff4d4d; --amber:#ffb020; --blue:#4f8cff;
           --num: Bahnschrift, "Roboto Condensed", "DIN Alternate", "Arial Narrow", sans-serif; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { touch-action: manipulation; } /* двойное касание страницу не увеличит, а двумя пальцами — можно */
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   body { min-height: 100vh; display: flex; flex-direction: column; padding: max(12px, env(safe-area-inset-top)) 14px 18px; gap: 12px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -39,8 +42,21 @@
   .carpick .body { grid-column: 2; grid-row: 2 / 4; border: 2px solid var(--line); border-radius: 26px 26px 18px 18px; background: linear-gradient(90deg, #16223a, #1c2a46, #16223a); }
   .carpick button { font-size: 19px; padding: 30px 8px; font-weight: 600; }
 
-  .wheelbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .wheelbar b { font-size: 17px; }
+  /* Машина сверху: что записано на каждом колесе и где телефон сейчас. */
+  .carmap { display: grid; grid-template-columns: 1fr 36px 1fr; gap: 7px; }
+  .carmap .body { grid-column: 2; grid-row: 1 / 3; border: 2px solid var(--line); border-radius: 15px 15px 9px 9px; background: linear-gradient(90deg, #16223a, #1c2a46, #16223a); }
+  .carmap button { padding: 8px 4px; border-radius: 11px; }
+  .carmap small { display: block; font-size: 12.5px; }
+  .carmap b { display: block; font: 600 21px/1.25 var(--num); font-variant-numeric: tabular-nums; }
+  .carmap i { display: block; font: 12px/15px system-ui, sans-serif; min-height: 15px; color: var(--muted); }
+  .carmap .cur { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue) inset; }
+  .carmap .cur small { color: var(--text); font-weight: 600; }
+  .carmap .out { opacity: .4; }
+  .good { color: var(--green); } .bad { color: var(--red); } .marginal { color: var(--amber); } .none { color: var(--dim); }
+  .acts { display: grid; gap: 10px; margin-top: 12px; }
+  .acts button { font-size: 18px; }
+  .tourline { color: var(--muted); font-size: 14px; margin: 0 0 4px; }
+  .tournote { color: var(--green); font-weight: 600; margin: 8px 0 0; }
 
   /* Что меряем: три вкладки. */
   .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -48,7 +64,8 @@
   .modes button[aria-selected=true] { background: var(--blue); border-color: var(--blue); color: #fff; }
   .modes button small { display: block; font-weight: 400; font-size: 11.5px; color: inherit; opacity: .8; }
 
-  .big { font: 600 clamp(64px, 24vw, 128px)/1 var(--num); text-align: center; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+  .big { font: 600 clamp(64px, 24vw, 128px)/1 var(--num); text-align: center; letter-spacing: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .big small { font-size: .45em; vertical-align: .32em; margin-right: .12em; }
   .big.mid { font-size: clamp(46px, 16vw, 84px); }
   .big.good { color: var(--green); } .big.bad { color: var(--red); } .big.marginal { color: var(--amber); } .big.none { color: var(--dim); }
   .sub { text-align: center; color: var(--muted); font-family: var(--num); font-size: 18px; min-height: 24px; }
@@ -58,6 +75,8 @@
   .stat.good { color: var(--green); } .stat.bad { color: var(--red); } .stat.marginal { color: var(--amber); }
   .prompt { font-size: 18px; line-height: 1.35; }
   .err { color: #ffb4b4; background: rgba(255,77,77,.12); border-left: 3px solid var(--red); padding: 10px 12px; border-radius: 0 10px 10px 0; }
+  .err:empty { display: none; }
+  #startErr { margin-top: 12px; }
   .note { color: var(--muted); background: var(--panel2); border-left: 3px solid var(--line); padding: 10px 12px; border-radius: 0 10px 10px 0; }
   .bar { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin-top: 10px; }
   .bar div { height: 100%; background: var(--green); width: 0; transition: width .15s; }
@@ -92,6 +111,12 @@
   /* Картинка к шагу: как положить или приложить телефон. */
   .pic { display: flex; justify-content: center; margin: 4px 0 6px; }
   .pic svg { width: 100%; max-width: 300px; height: auto; }
+  .warnbox .muted { color: #d9c08c; }
+  .warnbox p { margin: 6px 0 10px; }
+  /* На экране замера предупреждение остаётся строкой: оно уже прочитано. */
+  .warnbox.line p, .warnbox.line #ffManual { display: none; }
+  .warnbox.line { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .warnbox.line button { width: auto; padding: 9px 12px; font-size: 14px; white-space: nowrap; }
   .warnbox { color: #ffe0a3; background: rgba(255,176,32,.12); border-left: 3px solid var(--amber); padding: 10px 12px; border-radius: 0 10px 10px 0; }
   .chk-res { display: block; font-size: 14px; margin-top: 3px; }
   .chk-res.ok { color: var(--green); } .chk-res.bad { color: #ffb4b4; }
@@ -113,7 +138,24 @@
     <b id="title" data-t>Датчик сход-развала</b>
     <span><span class="dot" id="dot"></span><span id="conn" class="muted" data-t>нет связи</span></span>
   </header>
-  <div class="note hide" id="offline" data-t>Нет связи с компьютером. Проверьте, что программа на компьютере запущена, а телефон — в той же сети Wi-Fi. Как только связь вернётся, всё продолжится само.</div>
+  <div class="note hide" id="offline" data-t>Нет связи с компьютером. Проверьте, что программа на компьютере запущена, а телефон — в той же сети Wi-Fi. Как только связь вернётся, всё продолжится само. Не возвращается — отсканируйте код на экране компьютера ещё раз: его адрес мог смениться.</div>
+
+  <div class="warnbox hide" id="rough">
+    <b data-t>Этот браузер округляет датчик наклона</b>
+    <p data-t>Развал выйдет с ошибкой до 0,5°, кастер — до 1°. Так делают Chrome и браузеры на его основе, и настройкой это не отключить. Firefox отдаёт точные показания.</p>
+    <button class="primary wide" id="toFirefox" data-t>Открыть в Firefox</button>
+    <p class="muted" id="ffNote" data-t>Если Firefox ещё не установлен, откроется его страница в Google Play. Установите его, вернитесь сюда и нажмите ещё раз.</p>
+    <div class="hide" id="ffManual">
+      <p data-t>Firefox не открылся? Скопируйте адрес и вставьте его в Firefox — или отсканируйте код на экране компьютера прямо из него.</p>
+      <button class="wide" id="copyUrl" data-t>Скопировать адрес</button>
+    </div>
+    <p class="hide" id="roughOther" data-t>Точнее — камера с мишенями, угломер или отвес: способы замера на компьютере, шаг «Замер».</p>
+  </div>
+
+  <section id="old" class="hide">
+    <p lang="ru">Этот браузер слишком старый, страница в нём не работает. Обновите его или откройте этот адрес в Firefox (Android) или Safari (iPhone).</p>
+    <p lang="en">This browser is too old for the page. Update it, or open this address in Firefox (Android) or Safari (iPhone).</p>
+  </section>
 
   <section id="pick" class="hide">
     <p class="prompt" data-t>На каком колесе будет телефон?</p>
@@ -136,17 +178,21 @@
         <li><b data-t>Кастер</b> — <span data-t>на передних колёсах, с поворотными кругами.</span></li>
         <li><b data-t>Схождение</b> — <span data-t>только как камера на штативе, с мишенями.</span></li>
       </ul>
-      <p class="muted" data-t>Экран не погаснет, пока открыта эта страница.</p>
+      <p class="muted" id="awake" data-t>Экран не погаснет, пока открыта эта страница.</p>
+      <p class="muted hide" id="asleep" data-t>Этот браузер не умеет держать экран включённым: в настройках телефона увеличьте время до блокировки экрана.</p>
       <button class="primary wide" id="go" style="font-size:19px;padding:18px" data-t>Включить датчики</button>
       <button class="wide" id="goCam" style="margin-top:10px" data-t>Телефон как камера (мишени)</button>
-      <p class="muted" id="startErr"></p>
+      <div class="err" id="startErr" role="alert"></div>
     </div>
   </section>
 
   <section id="main" class="hide" style="display:flex;flex-direction:column;gap:12px">
-    <div class="wheelbar">
-      <b id="wheelName"></b>
-      <button class="small" id="bWheel" data-t>Другое колесо</button>
+    <div class="carmap" id="carmap">
+      <button data-m="FL"><small data-t>Переднее левое</small><b>—</b><i></i></button>
+      <div class="body" aria-hidden="true"></div>
+      <button data-m="FR"><small data-t>Переднее правое</small><b>—</b><i></i></button>
+      <button data-m="RL"><small data-t>Заднее левое</small><b>—</b><i></i></button>
+      <button data-m="RR"><small data-t>Заднее правое</small><b>—</b><i></i></button>
     </div>
     <div class="modes" role="tablist">
       <button role="tab" data-mode="camber" aria-selected="true"><span data-t>Развал</span></button>
@@ -155,8 +201,10 @@
     </div>
 
     <div class="card proc hide" id="proc">
+      <p class="tourline hide" id="tourLine"></p>
       <div class="pic hide" id="pic" aria-hidden="true"></div>
       <div class="prompt" id="prompt" aria-live="polite"></div>
+      <p class="tournote hide" id="tourNote" role="status"></p>
       <div class="steerbox hide" id="steerBox">
         <div class="pic" id="wheelPic" aria-hidden="true"></div>
         <div class="steerdir" id="steerDir"></div>
@@ -182,19 +230,26 @@
         <div class="srow"><span class="sic" id="sRun">3</span>
           <div><b id="runTitle" data-t>Биение диска</b><small data-t>По желанию, для каждого колеса: замер, прокатить машину на пол-оборота, снова замер.</small></div>
           <button class="small" data-cmd="runout" data-t>Начать</button></div>
-        <div class="srow"><span class="sic" id="sCheck">4</span>
+        <div class="srow" id="rowCheck"><span class="sic" id="sCheck">4</span>
           <div><b data-t>Проверка точности</b><small data-t>По желанию: телефон переворачивают на столе и на планке — программа сверяет с калибровкой. Полезно после смены чехла, планки или в мороз.</small>
             <span class="chk-res hide" id="checkRes"></span></div>
           <button class="small" data-cmd="check" data-t>Начать</button></div>
       </div>
       <div class="card" id="reading">
-        <div class="label" data-t>Развал</div>
+        <div class="label"><span data-t>Развал</span> · <span id="wheelName"></span></div>
         <div class="big none" id="camber">— — —</div>
         <div class="sub" id="camberDeg"></div>
         <div class="stat" id="stat"></div>
         <div class="norm" id="norm"></div>
         <div class="chips" style="margin-top:6px"><span class="chip" id="cStable" data-t>стабильно</span></div>
         <p class="muted" id="liveMsg" style="text-align:center"></p>
+        <div class="acts" id="acts">
+          <button class="primary hide" id="bTour2" data-cmd="tour_again" data-t>Второй круг</button>
+          <button class="hide" id="bKeep" data-cmd="keep" data-t>Записать</button>
+          <button class="hide" id="bResume" data-cmd="resume" data-t>Измерять дальше</button>
+          <button class="hide" id="bTour" data-cmd="tour"></button>
+        </div>
+        <p class="muted hide" id="tourHint" data-t>Телефон сам запишет развал на каждом колесе: прижали, дождались сигнала — идите к следующему.</p>
         <p class="muted" data-t>Телефон прижимайте к ровной планке, лежащей на закраинах обода, экраном наружу. Не к шине.</p>
       </div>
     </div>
@@ -217,7 +272,7 @@
         <p><b data-t>Чем мерить схождение:</b></p>
         <ul>
           <li><b data-t>Этим телефоном как камерой</b> — <span data-t>на штативе у колеса, мишени на колёсах и на полу. Покажет развал, схождение и кастер вживую.</span></li>
-          <li><b data-t>Струной</b> — <span data-t>на компьютере: «Замер → Струна и угломер».</span></li>
+          <li><b data-t>Струной или рулеткой</b> — <span data-t>на компьютере: «Замер → Руками».</span></li>
         </ul>
         <button class="primary wide" id="toeCam" data-t>Телефон как камера (мишени)</button>
       </div>
@@ -233,7 +288,7 @@
       <div class="sub" id="camWheel"></div>
       <div class="camvals">
         <div><span class="mid" id="camCamber">—</span><small data-t>развал</small></div>
-        <div><span class="mid" id="camToe">—</span><small data-t>схождение</small></div>
+        <div><span class="mid" id="camToe">—</span><small id="camToeName" data-t>схождение</small></div>
         <div id="camCasterBox" class="hide"><span class="mid" id="camCaster">—</span><small data-t>кастер</small></div>
       </div>
       <div class="prompt" id="camMsg" data-t>Сначала один раз откалибруйте камеру, затем учтите биение каждого колеса, затем включайте замер.</div>
@@ -277,10 +332,12 @@ const EN = {
   "на передних колёсах, с поворотными кругами.": "on the front wheels, with turn plates.",
   "только как камера на штативе, с мишенями.": "only as a camera on a tripod, with targets.",
   "Экран не погаснет, пока открыта эта страница.": "The screen stays on while this page is open.",
+  "Этот браузер не умеет держать экран включённым: в настройках телефона увеличьте время до блокировки экрана.": "This browser cannot keep the screen on: set a longer screen timeout in the phone's settings.",
   "Включить датчики": "Start sensors",
   "Телефон как камера (мишени)": "Phone as a camera (targets)",
   "Другое колесо": "Other wheel",
   "Отмена": "Cancel",
+  "Готово, колёса прямо": "Done, the wheels are straight",
   "Подготовка телефона": "Preparing the phone",
   "Калибровка телефона": "Phone calibration",
   "Один раз: на ровном столе экраном вверх, потом вниз. Около минуты.": "Once: on a level table screen up, then screen down. About a minute.",
@@ -291,6 +348,14 @@ const EN = {
   "Биение диска": "Rim runout",
   "По желанию, для каждого колеса: замер, прокатить машину на пол-оборота, снова замер.": "Optional, for each wheel: a reading, roll the car half a wheel turn, another reading.",
   "стабильно": "steady",
+  "записано": "recorded",
+  "Записать": "Record",
+  "Измерять дальше": "Measure live again",
+  "Обойти все колёса": "Go round all the wheels",
+  "Обойти заново": "Go round from the start",
+  "Второй круг": "Second lap",
+  "Колесо {a} из {b}": "Wheel {a} of {b}",
+  "Телефон сам запишет развал на каждом колесе: прижали, дождались сигнала — идите к следующему.": "The phone records camber on each wheel by itself: press it on, wait for the beep, go on to the next wheel.",
   "Телефон прижимайте к ровной планке, лежащей на закраинах обода, экраном наружу. Не к шине.": "Press the phone, screen facing out, against a straight bar resting on the rim flanges. Not against the tyre.",
   "Передние колёса на поворотных кругах, педаль тормоза зажата упором, телефон на планке. Программа ведёт сама: колесо прямо, наружу примерно на 20°, внутрь примерно на 20°.": "Front wheels on turn plates, brake pedal held down with a prop, the phone on the bar. The program leads the way: wheel straight, out about 20°, in about 20°.",
   "Начать замер кастера": "Measure caster",
@@ -299,10 +364,11 @@ const EN = {
   "Чем мерить схождение:": "What to measure toe with:",
   "Этим телефоном как камерой": "This phone as a camera",
   "на штативе у колеса, мишени на колёсах и на полу. Покажет развал, схождение и кастер вживую.": "on a tripod by the wheel, targets on the wheels and the floor. It shows camber, toe and caster live.",
-  "Струной": "With strings",
-  "на компьютере: «Замер → Струна и угломер».": "on the computer: “Measurement → Strings and inclinometer”.",
+  "Струной или рулеткой": "With strings or a tape",
+  "на компьютере: «Замер → Руками».": "on the computer: “Measurement → By hand”.",
   "развал": "camber",
   "схождение": "toe",
+  "схождение, сумма": "total toe",
   "кастер": "caster",
   "Сначала один раз откалибруйте камеру, затем учтите биение каждого колеса, затем включайте замер.": "First calibrate the camera once, then compensate each wheel's runout, then start measuring.",
   "Калибровка камеры": "Camera calibration",
@@ -322,23 +388,35 @@ const EN = {
   "вне допуска": "out of tolerance",
   "готово": "done",
   "шаг {n} из 2": "step {n} of 2",
-  "биение {v}°": "runout {v}°",
+  "меняется…": "changing…",
   "Сначала — подготовка телефона, шаги 1 и 2. Один раз, дальше они запоминаются.": "First prepare the phone, steps 1 and 2. Once — after that they are remembered.",
   "Кастер меряют на передних колёсах. Этот телефон — на заднем.": "Caster is measured on the front wheels. This phone is on a rear one.",
   "В этом телефоне нет гироскопа — кастер меряйте угломером по шкале поворотных кругов.": "This phone has no gyroscope — measure caster with an inclinometer and the turn-plate scale.",
   "Кастер {v} передан на компьютер. Верните колёса прямо.": "Caster {v} sent to the computer. Return the wheels to straight ahead.",
-  "Доступ к датчикам запрещён. Разрешите его в настройках Safari для этого сайта.": "Sensor access denied. Allow it in Safari's settings for this site.",
+  "Доступ к датчикам запрещён, и браузер это запомнил. Закройте его совсем — смахните в списке открытых программ, — откройте страницу снова и на вопрос о датчиках ответьте «Разрешить».": "Sensor access was denied, and the browser remembers it. Close the browser completely — swipe it away in the app switcher — then open this page again and answer “Allow” when asked about the sensors.",
   "Не удалось запросить доступ к датчикам:": "Could not request sensor access:",
-  "Датчики не отвечают. Откройте страницу в Chrome (Android) или Safari (iPhone).": "The sensors are not responding. Open the page in Chrome (Android) or Safari (iPhone).",
+  "Датчики не отвечают. Откройте страницу в Firefox (Android) или Safari (iPhone).": "The sensors are not responding. Open the page in Firefox (Android) or Safari (iPhone).",
+  "Этот браузер округляет датчик наклона": "This browser rounds the tilt sensor",
+  "≈ Грубо: браузер округляет датчик": "≈ Rough: the browser rounds the sensor",
+  "Развал выйдет с ошибкой до 0,5°, кастер — до 1°. Так делают Chrome и браузеры на его основе, и настройкой это не отключить. Firefox отдаёт точные показания.": "Camber may come out wrong by up to 0.5°, caster by up to 1°. Chrome and the browsers made from it do this, and no setting turns it off. Firefox gives exact readings.",
+  "Открыть в Firefox": "Open in Firefox",
+  "Если Firefox ещё не установлен, откроется его страница в Google Play. Установите его, вернитесь сюда и нажмите ещё раз.": "If Firefox is not installed yet, its Google Play page opens. Install it, come back here and press again.",
+  "Firefox не открылся? Скопируйте адрес и вставьте его в Firefox — или отсканируйте код на экране компьютера прямо из него.": "Firefox did not open? Copy the address and paste it into Firefox — or scan the code on the computer's screen from inside it.",
+  "Скопировать адрес": "Copy the address",
+  "Адрес скопирован": "Address copied",
+  "Точнее — камера с мишенями, угломер или отвес: способы замера на компьютере, шаг «Замер».": "More accurate: the camera with targets, an angle gauge or a plumb line — ways to measure on the computer, step “Measurement”.",
+  "Продолжить здесь, грубо": "Go on here, roughly",
   "Страница открыта не по защищённому адресу — браузер не даёт доступа к датчикам.": "The page is not open over a secure address — the browser blocks the sensors.",
-  "Браузер не даёт доступа к камере на этой странице. Откройте её в Chrome (Android) или Safari (iPhone).": "The browser does not give this page access to the camera. Open it in Chrome (Android) or Safari (iPhone).",
+  "Браузер не даёт доступа к камере на этой странице. Откройте её на Android в Firefox или Chrome, на iPhone — в Safari.": "The browser does not give this page access to the camera. Open it in Firefox or Chrome on Android, in Safari on an iPhone.",
   "Не удалось включить камеру:": "Could not start the camera:",
+  "Доступ к камере запрещён. Нажмите значок слева от адреса страницы, разрешите камеру и попробуйте снова.": "Camera access is denied. Tap the icon to the left of the page address, allow the camera and try again.",
+  "Камера занята другой программой. Закройте её и попробуйте снова.": "Another app is using the camera. Close it and try again.",
   "Показывайте мишень с колеса под разными углами и в разных частях кадра.": "Show the wheel target at different angles and in different parts of the frame.",
   "Вывесите колесо и медленно поворачивайте его рукой; мишень на колесе и на полу — в кадре.": "Lift the wheel and turn it slowly by hand; keep the wheel target and the floor target in the frame.",
   "Камера смотрит на колесо — показания идут на экран регулировки.": "The camera is watching the wheel — readings go to the adjustment screen.",
   "Колёса на поворотных кругах, педаль тормоза зажата упором. Медленно поворачивайте руль на 15–20° в одну сторону, затем в другую.": "Wheels on turn plates, brake pedal held down with a prop. Slowly steer 15–20° one way, then the other.",
   "Остановлено.": "Stopped.",
-  "Нет связи с компьютером. Проверьте, что программа на компьютере запущена, а телефон — в той же сети Wi-Fi. Как только связь вернётся, всё продолжится само.": "No connection to the computer. Check that the program is running on the computer and that the phone is on the same Wi-Fi network. As soon as the connection is back, everything carries on by itself.",
+  "Нет связи с компьютером. Проверьте, что программа на компьютере запущена, а телефон — в той же сети Wi-Fi. Как только связь вернётся, всё продолжится само. Не возвращается — отсканируйте код на экране компьютера ещё раз: его адрес мог смениться.": "No connection to the computer. Check that the program is running on the computer and that the phone is on the same Wi-Fi network. As soon as the connection is back, everything carries on by itself. If it does not come back, scan the code on the computer's screen again: its address may have changed.",
   "Проверка точности": "Accuracy check",
   "По желанию: телефон переворачивают на столе и на планке — программа сверяет с калибровкой. Полезно после смены чехла, планки или в мороз.": "Optional: the phone is turned over on the table and on the bar, and the program compares with the calibration. Useful after a new case or bar, or in the cold.",
   "экраном вверх": "screen up",
@@ -385,6 +463,7 @@ let wheel = store.get('wheel') || '';
 
 // Имя телефона в списке на компьютере. Chrome на Android прячет модель в
 // строке браузера («Android 10; K»), но отдаёт её по запросу — спросим.
+const ANDROID = /Android/.test(navigator.userAgent), FIREFOX = /Firefox\//.test(navigator.userAgent);
 let model = '';
 if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
   navigator.userAgentData.getHighEntropyValues(['model']).then(v => { model = (v.model || '').trim(); }).catch(() => {});
@@ -396,71 +475,136 @@ function deviceName() {
   if (model) return model + tag;
   const m = ua.match(/Android[^;]*;\s*([^;)]+)/);
   const name = m ? m[1].trim() : '';
+  if (FIREFOX) return 'Firefox' + tag; // модель он не называет, пишет «Mobile»
   return (name && name !== 'K' ? name : 'Android') + tag;
 }
 
 // ── Датчики ────────────────────────────────────────────────────────
-let acc = null, lastEvent = 0, gotMotion = false;
-function reset() { acc = { n: 0, dt: 0, ax: 0, ay: 0, az: 0, gx: 0, gy: 0, gz: 0, gyro: false }; }
+// Показания копятся пачками по 0,1 с. Время — по часам, а не из события: в
+// Chrome interval равен 16 мс, а на деле событие приходит раз в 16,7 и реже,
+// когда телефон занят; Firefox пишет 100 мс при тех же шестидесяти событиях в
+// секунду. Угол поворота колеса — это скорость, умноженная на время, и с числом
+// из события кастер вышел бы неверным.
+const BATCH = 0.1, GAP = 0.5; // с
+const num = v => typeof v === 'number' && isFinite(v);
+const run = Math.random().toString(36).slice(2, 10); // это открытие страницы
+let asked = 0; // сколько запросов оно отправило
+let acc = null, seq = 0, began = 0, gyro = null, missed = false, gotMotion = false;
+function reset() { acc = { n: 0, ax: 0, ay: 0, az: 0, t: 0, gx: 0, gy: 0, gz: 0, lost: false }; }
 reset();
 function onMotion(e) {
-  const a = e.accelerationIncludingGravity;
-  if (!a || a.x === null) return;
-  gotMotion = true;
-  const now = performance.now();
-  const dt = e.interval ? (e.interval > 1 ? e.interval / 1000 : e.interval) : (lastEvent ? (now - lastEvent) / 1000 : 0.016);
-  lastEvent = now;
-  acc.n++; acc.dt += Math.min(dt, 0.2);
-  acc.ax += a.x; acc.ay += a.y; acc.az += a.z;
-  const r = e.rotationRate;
-  if (r && r.alpha !== null && r.alpha !== undefined) {
-    acc.gyro = true;
-    // W3C: alpha — вокруг z, beta — вокруг x, gamma — вокруг y.
-    acc.gx += r.beta; acc.gy += r.gamma; acc.gz += r.alpha;
+  const now = performance.now() / 1000, a = e.accelerationIncludingGravity, r = e.rotationRate;
+  if (a && num(a.x) && num(a.y) && num(a.z)) {
+    gotMotion = true;
+    acc.n++;
+    acc.ax += a.x; acc.ay += a.y; acc.az += a.z;
   }
+  if (r && num(r.alpha) && num(r.beta) && num(r.gamma)) {
+    // Здесь alpha, beta и gamma — повороты вокруг осей x, y и z телефона. В
+    // deviceorientation те же слова значат другое: там alpha — вокруг z.
+    const g = { t: now, x: r.alpha, y: r.beta, z: r.gamma };
+    if (gyro) {
+      const dt = now - gyro.t;
+      if (missed || dt > GAP) acc.lost = true; // что было за это время, неизвестно
+      else {
+        acc.t += dt;
+        acc.gx += (g.x + gyro.x) / 2 * dt; acc.gy += (g.y + gyro.y) / 2 * dt; acc.gz += (g.z + gyro.z) / 2 * dt;
+      }
+    }
+    missed = false;
+    gyro = g;
+  }
+  if (now - began >= BATCH) cutBatch(now);
 }
-function takeBatch() {
-  if (!acc.n) return null;
-  const n = acc.n;
-  const b = { n, dt: acc.dt, ax: acc.ax / n, ay: acc.ay / n, az: acc.az / n, gx: acc.gx / n, gy: acc.gy / n, gz: acc.gz / n, gyro: acc.gyro };
+// Пачку закрывают датчики, а не сеть: связь может стоять секундами.
+function cutBatch(now) {
+  if (!acc.n) return;
+  const n = acc.n, t = acc.t, r6 = v => +v.toFixed(6);
+  const b = { i: ++seq, n, dt: r6(t || Math.min(GAP, Math.max(0.001, now - began))), ax: r6(acc.ax / n), ay: r6(acc.ay / n), az: r6(acc.az / n),
+    gx: t ? r6(acc.gx / t) : 0, gy: t ? r6(acc.gy / t) : 0, gz: t ? r6(acc.gz / t) : 0, gyro: !!gyro };
+  if (acc.lost) b.lost = true;
+  began = now;
   reset();
-  return b;
+  queue.push(b);
+  trimQueue();
 }
+// Экран погас или страницу свернули — датчики молчали, и поворот пропущен.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') missed = true; });
+
+// Браузер округляет ускорение? Chrome и все, кто сделан из него, отдают его с
+// шагом 0,1 м/с² — это 0,6° наклона, — чтобы по датчику нельзя было узнать
+// телефон. Видно это по самим числам: точный датчик хоть раз да покажет число
+// не из этой сетки. Усреднение округления не убирает: у лежащего телефона оно
+// каждый раз одно и то же.
+const STEP = 0.1;
+let onStep = 0, coarse = null; // null — ещё не ясно
+function look(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || !num(a.x) || !num(a.y) || !num(a.z)) return;
+  const on = v => Math.abs(v / STEP - Math.round(v / STEP)) < 1e-3;
+  if (!on(a.x) || !on(a.y) || !on(a.z)) coarse = false;
+  else if (++onStep >= 25) coarse = true;
+  if (coarse === null) return;
+  window.removeEventListener('devicemotion', look);
+  drawRough();
+}
+// Слушаем сразу, ещё до кнопки: на Android разрешения не спрашивают, и о
+// браузере лучше узнать до калибровки, а не после.
+window.addEventListener('devicemotion', look);
 
 // ── Связь ──────────────────────────────────────────────────────────
 let queue = [], inflight = false, pending = {}, lastOK = 0, lastStep = '', last = null;
+// Старые показания никому не нужны — кроме поворота колеса при замере кастера:
+// угол складывается из всех пачек подряд, и ждать их стоит до минуты.
+function trimQueue() {
+  const keep = last && /^caster_/.test(last.step) ? 600 : 30;
+  if (queue.length > keep) queue = queue.slice(-keep);
+}
+// Запрос, на который не отвечают, не ждём вечно. Wi-Fi в гараже пропадает молча,
+// без ошибки, и тогда страница молчала бы ещё минуты после того, как он вернулся.
+function patience(ms) {
+  if (!window.AbortController) return { done() {} }; // iPhone с iOS старше 12.2
+  const c = new AbortController(), timer = setTimeout(() => c.abort(), ms);
+  return { signal: c.signal, done: () => clearTimeout(timer) };
+}
 async function send(extra) {
   if (extra) Object.assign(pending, extra);
   if (inflight) return;
-  const b = takeBatch();
-  if (b) queue.push(b);
-  if (queue.length > 30) queue = queue.slice(-30);
-  const body = { d: id, name: deviceName(), samples: queue, ...pending };
+  // Телефон-камера стоит на штативе: его наклон — не развал колеса.
+  if (inCamera) { reset(); queue = []; }
+  const sent = queue;
+  const body = { d: id, name: deviceName(), run, n: ++asked, samples: sent, ...pending };
+  if (coarse !== null) body.coarse = coarse;
   // Колесо — с каждым запросом: если компьютер перезапустили, он узнает
   // телефон и его колесо сразу, без нового выбора.
   if (wheel && !body.wheel) body.wheel = wheel;
   const sentPending = pending;
   queue = []; pending = {};
   inflight = true;
+  const wait = patience(6000), began = Date.now();
   try {
-    const r = await fetch(`/p/${token}/data`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(`/p/${token}/data`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: wait.signal });
     if (r.status === 404) { conn(false, tr('ссылка устарела — отсканируйте код заново')); return; }
     if (r.status === 410) { disconnected(await r.text()); return; }
+    if (!r.ok) { conn(false); return; }
     const st = await r.json();
     lastOK = Date.now();
     conn(true);
     render(st);
   } catch {
-    // Не дошло: вернём команды в очередь, показания — выбросим (они устареют).
+    // Не дошло: и команды, и показания уйдут ещё раз. Дошло, но пропал ответ, —
+    // компьютер узнает пачку по номеру и второй раз не посчитает.
     pending = { ...sentPending, ...pending };
-    conn(false);
-  } finally { inflight = false; }
+    queue = sent.concat(queue);
+    trimQueue();
+    conn(false, '', began);
+  } finally { wait.done(); inflight = false; }
 }
 let failedSince = 0;
-function conn(ok, why) {
+function conn(ok, why, began = Date.now()) {
   $('#dot').classList.toggle('on', ok);
   $('#conn').textContent = ok ? tr('на связи') : (why || tr('нет связи'));
-  if (ok) failedSince = 0; else if (!failedSince) failedSince = Date.now();
+  if (ok) failedSince = 0; else if (!failedSince) failedSince = began;
   // Связь пропала надолго — объяснить, что делать, а не только «нет связи».
   $('#offline').classList.toggle('hide', ok || !!why || Date.now() - failedSince < 6000);
 }
@@ -487,12 +631,12 @@ function picRim(upright, mark) {
   const chalk = mark === 'top' ? '<rect x="113" y="10" width="14" height="10" rx="2" fill="#fff"/>' : mark === 'bottom' ? '<rect x="113" y="140" width="14" height="10" rx="2" fill="#fff"/>' : '';
   const roll = mark === 'bottom' ? `<path d="M196 46 A80 80 0 0 1 196 114" fill="none" stroke="#ffb020" stroke-width="3"/><path d="M189 108 L196 117 L203 108" fill="none" stroke="#ffb020" stroke-width="3"/><text x="214" y="84" fill="#ffb020" font-size="12" text-anchor="middle">½</text>` : '';
   const flip = upright ? '' : `<path d="M40 52 A28 28 0 1 1 40 108" fill="none" stroke="#4f8cff" stroke-width="3"/><path d="M33 102 L40 111 L47 101" fill="none" stroke="#4f8cff" stroke-width="3"/><text x="40" y="84" fill="#4f8cff" font-size="12" text-anchor="middle">180°</text>`;
-  return `<svg ${SVGNS} viewBox="0 0 240 160"><circle cx="120" cy="80" r="74" fill="#0b0f16" stroke="#46597c" stroke-width="3"/>
+  return `<svg ${SVGNS} viewBox="0 0 240 174"><circle cx="120" cy="80" r="74" fill="#0b0f16" stroke="#46597c" stroke-width="3"/>
     <circle cx="120" cy="80" r="52" fill="#3a4a66"/><circle cx="120" cy="80" r="46" fill="#1c2a46"/>${chalk}
     <rect x="113" y="27" width="14" height="106" rx="3" fill="#c9a86b"/>
     <rect x="97" y="38" width="46" height="84" rx="8" fill="#111a2c" stroke="#e8eef8" stroke-width="2"/><rect x="101" y="50" width="38" height="60" rx="3" fill="#4f8cff" opacity=".45"/>
     <circle cx="120" cy="${cam}" r="3" fill="#e8eef8"/>${flip}${roll}
-    <text x="120" y="157" text-anchor="middle" fill="#a3b2c9" font-size="11">${upright ? tr('камера сверху') : tr('камера снизу — вверх ногами')}</text></svg>`;
+    <text x="120" y="170" text-anchor="middle" fill="#a3b2c9" font-size="12">${upright ? tr('камера сверху') : tr('камера снизу — вверх ногами')}</text></svg>`;
 }
 function picWheel(dir, step) {
   // Руль: в какую сторону крутить. Повёрнут в нужную сторону, стрелка — туда же.
@@ -509,7 +653,7 @@ const PIC = {
   flat_down: () => picTable(false), check_flat_down: () => picTable(false),
   mount_up: () => picRim(true), check_mount_up: () => picRim(true), caster_zero: () => picRim(true),
   mount_down: () => picRim(false), check_mount_down: () => picRim(false),
-  runout_1: () => picRim(true, 'top'), runout_2: () => picRim(true, 'bottom'),
+  runout_1: () => picRim(true, 'top'), runout_2: () => picRim(true, 'bottom'), tour: () => picRim(true),
 };
 let picShown = '';
 
@@ -522,8 +666,10 @@ function dm(v) {
   return (neg && (d || m) ? '−' : '+') + d + '°' + String(m).padStart(2, '0') + '′';
 }
 const has = v => v !== null && v !== undefined;
+const about = rough => (rough ? '<small>≈</small>' : '');
 // Знак рядом с цветом: красный и зелёный различимы не у всех.
-const STAT = { good: () => '✓ ' + tr('в допуске'), marginal: () => '! ' + tr('у границы допуска'), bad: () => '✕ ' + tr('вне допуска') };
+const GLYPH = { good: '✓ ', marginal: '! ', bad: '✕ ' };
+const STAT = { good: () => GLYPH.good + tr('в допуске'), marginal: () => GLYPH.marginal + tr('у границы допуска'), bad: () => GLYPH.bad + tr('вне допуска') };
 
 // Что меряем: развал, кастер или схождение. Запоминается на телефоне.
 let mode = store.get('mode') || 'camber';
@@ -537,30 +683,146 @@ function setMode(m) {
   if (last) render(last);
 }
 
+// Двойное касание — то же, что одно. Иначе второе приходится на кнопку, которая
+// только что появилась под пальцем: «Записать» сменилась на «Измерять дальше».
+let tap = { at: -1e9, x: 0, y: 0 };
+document.addEventListener('click', e => {
+  if (!e.detail) return; // не касание: клавиатура или программа чтения с экрана
+  const twice = e.timeStamp - tap.at < 600 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 40;
+  tap = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+  if (twice) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
+// Сигнал «записано»: телефон в этот момент на колесе, и на экран никто не
+// смотрит. На iPhone вибрации для страниц нет, поэтому ещё и звук; звук
+// браузер разрешает после первого касания.
+let audio = null;
+document.addEventListener('click', () => {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === 'suspended') audio.resume();
+  } catch {}
+}, true);
+function signal(ok) {
+  if (navigator.vibrate) navigator.vibrate(ok ? 160 : [60, 60, 60]);
+  if (!audio) return;
+  try {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.frequency.value = ok ? 880 : 300;
+    g.gain.setValueAtTime(0.25, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    o.connect(g).connect(audio.destination);
+    o.start(t);
+    o.stop(t + 0.36);
+  } catch {}
+}
+
+// Предупреждение об округлении: до замера — с объяснением, на замере — строкой.
+function drawRough() {
+  const box = $('#rough'), on = coarse === true && !inCamera && !stopped, line = running;
+  box.classList.toggle('hide', !on);
+  box.classList.toggle('line', line);
+  $('#go').textContent = coarse ? tr('Продолжить здесь, грубо') : tr('Включить датчики');
+  $('#go').classList.toggle('primary', !coarse);
+  if (!on) return;
+  $('#rough b').textContent = line ? tr('≈ Грубо: браузер округляет датчик') : tr('Этот браузер округляет датчик наклона');
+  const can = ANDROID && !FIREFOX; // на iPhone и в самом Firefox открывать негде
+  $('#toFirefox').classList.toggle('hide', !can);
+  $('#ffNote').classList.toggle('hide', !can);
+  $('#roughOther').classList.toggle('hide', can);
+}
+$('#toFirefox').onclick = () => {
+  // Ссылка intent: — так Chrome на Android открывает страницу в другом
+  // приложении; нет его — ведёт по запасному адресу, в Google Play.
+  const play = 'https://play.google.com/store/apps/details?id=org.mozilla.firefox';
+  location.href = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=org.mozilla.firefox;S.browser_fallback_url=${encodeURIComponent(play)};end`;
+  // Другие браузеры могут и не понять такую ссылку — тогда адрес руками.
+  setTimeout(() => { if (document.visibilityState === 'visible') { $('#rough').classList.remove('line'); $('#ffManual').classList.remove('hide'); } }, 1800);
+};
+$('#copyUrl').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.origin + location.pathname); $('#copyUrl').textContent = tr('Адрес скопирован'); }
+  catch { $('#copyUrl').textContent = location.origin + location.pathname; }
+};
+
+// Что не так. Датчики, которые молчат, — беда самого телефона: компьютер о ней
+// не знает, и его ответ её не отменяет. Причина на экране, пока они не
+// заговорят.
+let startedAt = 0; // когда нажали «Включить датчики»
+function drawErr() {
+  if (stopped) return;
+  let why = last && last.error || '';
+  if (!why && running && !gotMotion && Date.now() - startedAt > 2400) {
+    why = window.isSecureContext ? tr('Датчики не отвечают. Откройте страницу в Firefox (Android) или Safari (iPhone).')
+                                 : tr('Страница открыта не по защищённому адресу — браузер не даёт доступа к датчикам.');
+  }
+  const err = $('#err');
+  err.classList.toggle('hide', !why);
+  err.textContent = why;
+}
+
+let lastTour = 0, lastKept = '';
 function render(st) {
   last = st;
-  if (st.lang && st.lang !== lang) { lang = st.lang === 'en' ? 'en' : 'ru'; translateStatic(); }
+  if (st.lang && st.lang !== lang) { lang = st.lang === 'en' ? 'en' : 'ru'; translateStatic(); drawRough(); }
+  const tour = st.tour || {};
+  // Записано колесо: на круге — счёт вырос, без круга — «Записать» сработало.
+  const count = tour.running || tour.ended ? tour.lap * 10 + tour.at : 0;
+  const kept = st.kept ? st.wheel : '';
+  const recorded = count > lastTour && tour.at > 0 || (kept && !tour.ended && lastKept === '-' + kept);
+  lastTour = count;
+  lastKept = kept || '-' + (st.wheel || '');
+  if (recorded) signal(true);
   if (st.step !== lastStep) {
-    if (lastStep && navigator.vibrate) navigator.vibrate(st.error ? [60, 60, 60] : 120);
-    // Процедура кастера сама переключает на свою вкладку.
+    if (lastStep && !recorded && lastStep !== 'live') signal(!st.error);
+    // Процедура кастера сама переключает на свою вкладку, обход — на свою.
     if (st.step && st.step.startsWith('caster_') && mode !== 'caster') setMode('caster');
+    if (st.step === 'tour' && mode !== 'camber') setMode('camber');
     lastStep = st.step;
   }
+  // На обходе колёс следующее колесо назначает программа. Если человек только
+  // что выбрал колесо сам, его выбор ещё в пути — не перебиваем.
+  if (st.wheel && !pending.wheel && st.wheel !== wheel) { wheel = st.wheel; store.set('wheel', wheel); }
   $('#wheelName').textContent = st.wheel_name || tr('колесо не выбрано');
+  for (const w of st.wheels || []) {
+    const b = document.querySelector(`[data-m="${w.wheel}"]`);
+    if (!b) continue;
+    const cur = w.wheel === st.wheel;
+    b.classList.toggle('cur', cur);
+    b.classList.toggle('out', !w.in_job && !cur);
+    if (cur) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    const v = b.querySelector('b');
+    v.textContent = has(w.camber) ? (GLYPH[w.status] || '') + (w.rough ? '≈' : '') + dm(w.camber) : '—';
+    v.className = has(w.camber) ? (w.status && w.status !== 'no_spec' ? w.status : '') : 'none';
+    // На круге отмечены колёса, пройденные на этом круге; вне круга — записанные.
+    b.querySelector('i').textContent = has(w.camber) && (tour.running ? w.done : w.held) ? tr('записано') : '';
+  }
 
   // Идёт процедура — её подсказка сверху, крупно, с кнопкой «Отмена».
   const inProc = st.step && st.step !== 'live';
   $('#proc').classList.toggle('hide', !inProc);
+  // Пока телефон лежит на столе или его несут к следующему колесу, крупная
+  // цифра ни о чём не говорит.
+  $('#reading').classList.toggle('hide', !!inProc);
+  $('#tourLine').classList.toggle('hide', !tour.running);
+  if (tour.running) {
+    $('#tourLine').textContent = (tour.lap === 2 ? tr('Второй круг') + ' · ' : '') +
+      tr('Колесо {a} из {b}').replace('{a}', Math.min(tour.at + 1, tour.of)).replace('{b}', tour.of);
+  }
+  $('#tourNote').classList.toggle('hide', !tour.running || !tour.note);
+  $('#tourNote').textContent = tour.running && tour.note ? '✓ ' + tour.note : '';
   $('#prompt').textContent = st.prompt || '';
   $('#bar').style.width = Math.round((st.progress || 0) * 100) + '%';
-  // Картинка — только когда шаг сменился: перерисовка десять раз в секунду
-  // ни к чему.
-  const picKey = PIC[st.step] ? st.step : '';
+  // Картинка — только когда сменился шаг или язык подписи: перерисовка десять
+  // раз в секунду ни к чему.
+  const pic = PIC[st.step], picKey = pic ? st.step + lang : '';
   if (picKey !== picShown) {
     picShown = picKey;
-    $('#pic').innerHTML = picKey ? PIC[picKey]() : '';
-    $('#pic').classList.toggle('hide', !picKey);
+    $('#pic').innerHTML = pic ? pic() : '';
+    $('#pic').classList.toggle('hide', !pic);
   }
+  // Кастер уже передан: отменять нечего, а ровно ли стоят колёса, видно
+  // человеку, не гироскопу — он за это время мог уплыть.
+  $('#proc [data-cmd="cancel"]').textContent = st.step === 'caster_back' ? tr('Готово, колёса прямо') : tr('Отмена');
   // Кастер: куда крутить руль, докуда, и где колесо сейчас.
   const sb = $('#steerBox');
   const steering = !!st.steer_dir;
@@ -581,11 +843,9 @@ function render(st) {
     $('#gNeedle').classList.toggle('in', v >= lo && v <= hi);
   }
   if (has(st.caster) && st.step === 'caster_back') {
-    $('#prompt').textContent = tr('Кастер {v} передан на компьютер. Верните колёса прямо.').replace('{v}', dm(st.caster));
+    $('#prompt').textContent = tr('Кастер {v} передан на компьютер. Верните колёса прямо.').replace('{v}', (st.rough ? '≈ ' : '') + dm(st.caster));
   }
-  const err = $('#err');
-  err.classList.toggle('hide', !st.error);
-  err.textContent = st.error || '';
+  drawErr();
   const warn = $('#warn');
   warn.classList.toggle('hide', !st.warn);
   warn.textContent = st.warn || '';
@@ -616,30 +876,48 @@ function render(st) {
   // Сделанный шаг можно повторить — например, после смены чехла или планки.
   const again = { flat: !!st.flat, mount: !!st.mounted, runout: has(st.runout), check: !!(st.check && st.check.has_mount) };
   document.querySelectorAll('#setup [data-cmd]').forEach(b => { b.textContent = again[b.dataset.cmd] ? tr('Повторить') : tr('Начать'); });
+  $('#rowCheck').classList.toggle('hide', !!st.rough);
   $('#pCamber').classList.toggle('ready', ready);
-  $('#runTitle').textContent = has(st.runout) ? tr('биение {v}°').replace('{v}', Math.abs(st.runout).toFixed(2)) : tr('Биение диска');
+  $('#runTitle').textContent = has(st.runout) ? tr('Биение диска') + ': ' + Math.abs(st.runout).toFixed(2) + '°' : tr('Биение диска');
   $('#setupState').textContent = ready ? tr('готово') : tr('шаг {n} из 2').replace('{n}', st.flat ? '2' : '1');
   $('#setup').classList.toggle('done', ready);
   document.querySelectorAll('#setup [data-cmd]').forEach(b => { b.disabled = inProc || ((b.dataset.cmd === 'check' || b.dataset.cmd === 'runout') && !ready); });
 
-  // Развал.
+  // Развал. Записанное колесо показывает записанное, а не то, что телефон
+  // чувствует сейчас в руке.
+  const rec = st.kept && (st.wheels || []).find(w => w.wheel === st.wheel);
+  const val = rec && has(rec.camber) ? rec.camber : st.camber;
   const c = $('#camber');
-  c.textContent = dm(st.camber);
-  const status = has(st.camber) && st.status && st.status !== 'no_spec' ? st.status : '';
-  c.className = 'big ' + (has(st.camber) ? status : 'none');
-  $('#camberDeg').textContent = has(st.camber) ? (st.camber >= 0 ? '+' : '−') + Math.abs(st.camber).toFixed(2) + '°' : '';
+  c.innerHTML = about(st.rough && has(val)) + dm(val);
+  const status = has(val) && st.status && st.status !== 'no_spec' ? st.status : '';
+  c.className = 'big ' + (has(val) ? status : 'none');
+  $('#camberDeg').textContent = has(val) ? (val >= 0 ? '+' : '−') + Math.abs(val).toFixed(2) + '°' : '';
   const s = $('#stat');
   s.className = 'stat ' + status;
   s.textContent = STAT[status] ? STAT[status]() : '';
   $('#norm').textContent = st.spec ? tr('норма') + ` ${dm(st.spec.min)} … ${dm(st.spec.max)}` : '';
   // «Стабильно» — про число на экране; пока числа нет, и метке не место.
-  $('#cStable').classList.toggle('ok', !!st.stable);
-  $('#cStable').classList.toggle('hide', !has(st.camber));
-  $('#liveMsg').textContent = !ready ? tr('Сначала — подготовка телефона, шаги 1 и 2. Один раз, дальше они запоминаются.') : (inProc ? '' : (st.prompt || ''));
+  $('#cStable').textContent = st.kept ? tr('записано') : st.stable ? tr('стабильно') : tr('меняется…');
+  $('#cStable').classList.toggle('ok', !!st.stable || !!st.kept);
+  $('#cStable').classList.toggle('hide', !has(val));
+  $('#liveMsg').textContent = !ready ? tr('Сначала — подготовка телефона, шаги 1 и 2. Один раз, дальше они запоминаются.') : (inProc || has(st.camber) && !st.kept && st.wheel ? '' : (st.prompt || ''));
+
+  // Что можно сделать: записать это колесо, измерять дальше, обойти все.
+  const live = ready && !inProc;
+  const fresh = !(st.wheels || []).some(w => w.held);
+  $('#bTour2').classList.toggle('hide', !live || !tour.second);
+  $('#bKeep').classList.toggle('hide', !live || !!st.kept);
+  $('#bKeep').classList.toggle('primary', !fresh && !tour.second);
+  $('#bKeep').disabled = !st.stable || !has(st.camber);
+  $('#bResume').classList.toggle('hide', !live || !st.kept);
+  $('#bTour').classList.toggle('hide', !live);
+  $('#bTour').classList.toggle('primary', fresh);
+  $('#bTour').textContent = tour.second ? tr('Обойти заново') : tr('Обойти все колёса');
+  $('#tourHint').classList.toggle('hide', !live || !fresh);
 
   // Кастер: только передние колёса и телефон с гироскопом.
   const cv = $('#casterVal');
-  cv.textContent = dm(st.caster);
+  cv.innerHTML = about(st.rough && has(st.caster)) + dm(st.caster);
   cv.className = 'big mid ' + (has(st.caster) ? '' : 'none');
   let why = '';
   if (!st.front && st.wheel) why = tr('Кастер меряют на передних колёсах. Этот телефон — на заднем.');
@@ -671,54 +949,63 @@ function show(which) {
   for (const s of ['pick', 'start', 'main', 'camera']) $('#' + s).classList.toggle('hide', s !== which);
   if (which === 'main') $('#main').style.display = 'flex';
   if (which === 'camera') $('#camera').style.display = 'flex';
+  drawRough();
   window.scrollTo(0, 0);
 }
-document.querySelectorAll('[data-w]').forEach(b => b.onclick = () => {
-  wheel = b.dataset.w;
+function choose(w) {
+  wheel = w;
   store.set('wheel', wheel);
   send({ wheel });
+}
+document.querySelectorAll('[data-w]').forEach(b => b.onclick = () => {
+  choose(b.dataset.w);
   if (inCamera) { openCamera(); return; }
   show(running ? 'main' : 'start');
 });
+// Касание колеса на схеме: на обходе — перемерить его, иначе — перейти к нему.
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+  if (last && last.step === 'tour') send({ cmd: 'tour_to', wheel: b.dataset.m });
+  else choose(b.dataset.m);
+});
 document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send({ cmd: b.dataset.cmd }));
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
-$('#bWheel').onclick = () => show('pick');
 $('#bFront').onclick = () => show('pick');
 
 let running = false, wakeLock = null;
+if (!('wakeLock' in navigator)) { $('#awake').classList.add('hide'); $('#asleep').classList.remove('hide'); }
 async function keepAwake() {
   try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !(running || inCamera)) return;
+  keepAwake();
+  if (!camStream) return;
+  // Пока страницы не было на экране, камера могла встать или выключиться совсем.
+  if (camStream.getTracks().some(t => t.readyState === 'ended')) { camStream = null; openCamera(); } else $('#vid').play().catch(() => {});
+});
 
 $('#go').onclick = async () => {
   $('#startErr').textContent = '';
   try {
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
       const p = await DeviceMotionEvent.requestPermission();
-      if (p !== 'granted') { $('#startErr').textContent = tr('Доступ к датчикам запрещён. Разрешите его в настройках Safari для этого сайта.'); return; }
+      if (p !== 'granted') { $('#startErr').textContent = tr('Доступ к датчикам запрещён, и браузер это запомнил. Закройте его совсем — смахните в списке открытых программ, — откройте страницу снова и на вопрос о датчиках ответьте «Разрешить».'); return; }
     }
   } catch (e) { $('#startErr').textContent = tr('Не удалось запросить доступ к датчикам:') + ' ' + e.message; return; }
   window.addEventListener('devicemotion', onMotion);
   running = true;
+  began = performance.now() / 1000;
+  startedAt = Date.now();
   keepAwake();
   show('main');
   setMode(mode);
-  setTimeout(() => {
-    if (!gotMotion) {
-      const why = window.isSecureContext ? tr('Датчики не отвечают. Откройте страницу в Chrome (Android) или Safari (iPhone).')
-                                         : tr('Страница открыта не по защищённому адресу — браузер не даёт доступа к датчикам.');
-      const err = $('#err');
-      err.textContent = why;
-      err.classList.remove('hide');
-    }
-  }, 2500);
+  setTimeout(drawErr, 2500); // и без связи с компьютером тоже
 };
 
 // ── Камера ─────────────────────────────────────────────────────────
 // Кадры идут по одному: следующий — только после ответа на предыдущий,
 // так телефон никогда не забивает сеть и компьютер очередью старых кадров.
-let camStream = null, camMode = '', camLoopOn = false;
+let camStream = null, camMode = '', camLoopOn = false, camFresh = false;
 const cvs = document.createElement('canvas'), cctx = cvs.getContext('2d');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const camMsg = txt => { $('#camMsg').textContent = txt; };
@@ -732,7 +1019,7 @@ async function openCamera() {
   $('#camWheel').textContent = wheelLabel();
   if (camStream) return true;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    camMsg(tr('Браузер не даёт доступа к камере на этой странице. Откройте её в Chrome (Android) или Safari (iPhone).'));
+    camMsg(tr('Браузер не даёт доступа к камере на этой странице. Откройте её на Android в Firefox или Chrome, на iPhone — в Safari.'));
     return false;
   }
   try {
@@ -744,7 +1031,9 @@ async function openCamera() {
     keepAwake();
     return true;
   } catch (e) {
-    camMsg(tr('Не удалось включить камеру:') + ' ' + e.message);
+    camMsg(e.name === 'NotAllowedError' ? tr('Доступ к камере запрещён. Нажмите значок слева от адреса страницы, разрешите камеру и попробуйте снова.')
+      : e.name === 'NotReadableError' || e.name === 'AbortError' ? tr('Камера занята другой программой. Закройте её и попробуйте снова.')
+      : tr('Не удалось включить камеру:') + ' ' + e.message);
     return false;
   }
 }
@@ -756,6 +1045,7 @@ function closeCamera() {
 }
 function setCamMode(m) {
   camMode = m;
+  camFresh = !!m;
   document.querySelectorAll('[data-cmode]').forEach(b => b.classList.toggle('on', b.dataset.cmode === m));
   if (m === 'calib') camMsg(tr('Показывайте мишень с колеса под разными углами и в разных частях кадра.'));
   if (m === 'spin') camMsg(tr('Вывесите колесо и медленно поворачивайте его рукой; мишень на колесе и на полу — в кадре.'));
@@ -768,7 +1058,8 @@ async function camLoop() {
   camLoopOn = true;
   const v = $('#vid');
   while (camMode && !stopped) {
-    if (!v.videoWidth) { await sleep(200); continue; }
+    // Страница не на экране — картинка застыла, а замер по ней выглядел бы живым.
+    if (!v.videoWidth || document.hidden) { await sleep(200); continue; }
     // Не больше 1280 точек по длинной стороне: детали мишени это не теряет,
     // а кадр обрабатывается быстрее. Размер тот же при калибровке и замере.
     const k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
@@ -776,11 +1067,13 @@ async function camLoop() {
     cvs.height = Math.round(v.videoHeight * k);
     cctx.drawImage(v, 0, 0, cvs.width, cvs.height);
     const blob = await new Promise(r => cvs.toBlob(r, 'image/jpeg', 0.9));
-    const mode = camMode;
+    const mode = camMode, fresh = camFresh, wait = patience(20000);
     try {
       const q = new URLSearchParams({ d: id, mode, name: deviceName() });
+      // Кнопку нажали заново — замер начинается с начала, а не с брошенного.
+      if (fresh) q.set('start', '1');
       if (wheel) q.set('wheel', wheel);
-      const r = await fetch(`/p/${token}/frame?` + q, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      const r = await fetch(`/p/${token}/frame?` + q, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob, signal: wait.signal });
       if (r.status === 410) { closeCamera(); disconnected(await r.text()); break; }
       if (r.status === 404) { conn(false, tr('ссылка устарела — отсканируйте код заново')); await sleep(1500); continue; }
       if (!r.ok) {
@@ -792,11 +1085,11 @@ async function camLoop() {
         continue;
       }
       conn(true);
-      if (mode === camMode) renderCam(await r.json());
+      if (mode === camMode) { if (fresh) camFresh = false; renderCam(await r.json()); }
     } catch {
       conn(false);
       await sleep(1000);
-    }
+    } finally { wait.done(); }
   }
   camLoopOn = false;
 }
@@ -812,7 +1105,10 @@ function renderCam(st) {
   $('#camWarn').textContent = st.warn || '';
   $('#camBar').style.width = Math.round((st.progress || 0) * 100) + '%';
   $('#camCamber').textContent = st.camber === undefined || st.camber === null ? '—' : dm(st.camber);
-  $('#camToe').textContent = st.toe === undefined || st.toe === null ? '—' : dm(st.toe);
+  // Меряют одну ось: у неё известна только сумма, а не схождение колеса.
+  const sum = !has(st.toe) && has(st.total_toe);
+  $('#camToe').textContent = sum ? dm(st.total_toe) : has(st.toe) ? dm(st.toe) : '—';
+  $('#camToeName').textContent = sum ? tr('схождение, сумма') : tr('схождение');
   const hasCaster = st.caster !== undefined && st.caster !== null;
   $('#camCasterBox').classList.toggle('hide', !hasCaster);
   if (hasCaster) $('#camCaster').textContent = dm(st.caster);
@@ -840,6 +1136,12 @@ setInterval(() => { if (!stopped && !running) send(); }, 1500);
 show(wheel ? 'start' : 'pick');
 setMode(mode);
 send(wheel ? { wheel } : null);
+window.pageReady = true;
+</script>
+<script>
+// Браузер старше 2018 года не разбирает программу выше ни строчки, и страница
+// просто молчала бы. Эта часть написана так, чтобы понял и он.
+if (!window.pageReady) document.getElementById('old').className = 'card';
 </script>
 </body>
 </html>

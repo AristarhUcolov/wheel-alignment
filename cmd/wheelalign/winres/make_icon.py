@@ -1,9 +1,12 @@
-"""Рисует значок программы (icon.ico) — тот же, что в заголовке интерфейса.
+"""Рисует значок программы (icon.ico) — тот же, что в заголовке интерфейса, —
+и значок страницы телефона (internal/phone/web/icon.png) для его главного экрана.
 
 Нужен только при изменении значка: готовый icon.ico и собранный из него
 rsrc_windows_amd64.syso лежат в репозитории, и обычная сборка `go build`
 их просто подхватывает. Как пересобрать — см. README.md в этом каталоге.
 """
+from pathlib import Path
+
 from PIL import Image, ImageDraw
 
 S = 1024  # рисуем крупно и уменьшаем — так края получаются сглаженными
@@ -30,4 +33,9 @@ if __name__ == '__main__':
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     big.resize((256, 256), Image.LANCZOS).save('icon.ico', sizes=[(s, s) for s in sizes])
     big.resize((512, 512), Image.LANCZOS).save('icon-512.png')
-    print('icon.ico, icon-512.png')
+    # На телефоне углы скругляет система, прозрачные стали бы чёрными.
+    flat = Image.new('RGB', big.size, (12, 19, 33))
+    flat.paste(big, mask=big.getchannel('A'))
+    flat.resize((180, 180), Image.LANCZOS).save(
+        Path(__file__).resolve().parents[3] / 'internal/phone/web/icon.png', optimize=True)
+    print('icon.ico, icon-512.png, internal/phone/web/icon.png')

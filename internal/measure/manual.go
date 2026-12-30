@@ -55,6 +55,61 @@ func (i Inclinometer) Camber() (camber align.Angle, rimError align.Angle) {
 }
 
 // ---------------------------------------------------------------------------
+// Camber by plumb line
+// ---------------------------------------------------------------------------
+
+// FlangeMM is how much further apart the edges of a rim are than the diameter
+// stamped on it: the size is the bead seat's, and the flange of a passenger-car
+// rim stands about 17.5 mm proud of it on either side.
+const FlangeMM = 35.0
+
+// Plumb is camber with a plumb line and a ruler: a weighted thread hangs beside
+// the wheel, on its outside, and the distance from it to the rim is read at the
+// top and at the bottom, at two points one above the other.
+//
+// It needs nothing that has to be calibrated, which is why it was in every
+// workshop manual once: gravity makes the line. Half a millimetre over a rim
+// of 15 inches is about four minutes of arc.
+type Plumb struct {
+	TopMM    float64 // from the line to the rim, at the top
+	BottomMM float64 // the same at the bottom
+
+	// SpanMM is the distance between the two points, up the face of the rim.
+	SpanMM float64
+
+	// The two distances again after half a wheel turn, at the same two marks —
+	// the one that was at the top is at the bottom now — to average out the
+	// runout of the rim: see Inclinometer.At180Deg.
+	Top180MM    float64
+	Bottom180MM float64
+	Has180      bool
+}
+
+// Camber returns the camber angle and the rim's runout.
+func (p Plumb) Camber() (camber align.Angle, rimError align.Angle, err error) {
+	if p.SpanMM <= 0 {
+		return 0, 0, i18n.Err("укажите расстояние между верхней и нижней точками на ободе")
+	}
+	at := func(top, bottom float64) (float64, error) {
+		// The line is outside: a top leaning outboard is nearer to it.
+		s := (bottom - top) / p.SpanMM
+		if !(math.Abs(s) < 0.5) {
+			return 0, i18n.Err("расстояния до отвеса не похожи на колесо: проверьте, что они в миллиметрах")
+		}
+		return math.Asin(s), nil
+	}
+	a, err := at(p.TopMM, p.BottomMM)
+	if err != nil || !p.Has180 {
+		return align.Rad(a), 0, err
+	}
+	b, err := at(p.Top180MM, p.Bottom180MM)
+	if err != nil {
+		return 0, 0, err
+	}
+	return align.Rad((a + b) / 2), align.Rad(math.Abs(a-b) / 2), nil
+}
+
+// ---------------------------------------------------------------------------
 // Toe by string line
 // ---------------------------------------------------------------------------
 

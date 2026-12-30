@@ -5,7 +5,7 @@
 // Цвета — переменные CSS: тема и палитра для различения цветов меняют и
 // схемы тоже.
 
-import { fmtParam, fmtGap, specValue, fmtDM, shortLabel, paramKind, isToeKey } from './fmt.js';
+import { fmtParam, fmtGap, specValue, fmtDM, shortLabel, paramKind, isToeKey, roughBy } from './fmt.js';
 import { h } from './state.js';
 import { t } from './i18n.js';
 
@@ -114,7 +114,9 @@ export class ToleranceBar {
 
     const pl = this.q('.pl'), pt = this.q('.pt');
     pl.setAttribute('y1', y - 3); pl.setAttribute('y2', y + th + 3);
-    pt.setAttribute('d', `M0 ${y + th + 1} L6.5 ${y + th + 10} L-6.5 ${y + th + 10} Z`);
+    // На низком табло сразу под шкалой цифры: стрелка меньше, но не на них.
+    const ph = clamp(this.H - y - th - 1, 5, 9), pw = ph * 0.72;
+    pt.setAttribute('d', `M0 ${y + th + 1} L${pw} ${y + th + 1 + ph} L${-pw} ${y + th + 1 + ph} Z`);
     const off = this.q('.off');
     off.setAttribute('y', y + th + 10); off.setAttribute('font-size', 12);
 
@@ -225,7 +227,8 @@ export class ValueBox {
     });
   }
 
-  update(p, units, rimMM) {
+  // none — почему показания нет, если это известно.
+  update(p, units, rimMM, none = '') {
     const el = this.el;
     const status = !p || !p.has ? 'none' : p.status === 'no_spec' ? 'nospec' : p.status;
     el.className = el.className.replace(/\b(good|bad|marginal|none|nospec|stale|unstable|settled)\b/g, '').replace(/\s+/g, ' ').trim();
@@ -241,14 +244,17 @@ export class ValueBox {
     this.valEl.textContent = value;
 
     // Миллиметры рядом с угловым схождением — для тех, кто сверяется с
-    // руководством, где схождение дано в мм.
-    this.mmEl.textContent = (p && p.has && isToeKey(this.key) && units !== 'mm' && p.mm !== undefined && p.mm !== null)
-      ? t('{v} мм', { v: `${p.mm > 0 ? '+' : p.mm < 0 ? '−' : ''}${Math.abs(p.mm).toFixed(1)}` }) : '';
+    // руководством, где схождение дано в мм. У грубого развала и кастера на
+    // этом месте — насколько они могут ошибаться.
+    const rough = roughBy(this.key, p);
+    el.classList.toggle('rough', !!rough);
+    this.mmEl.textContent = rough || ((p && p.has && isToeKey(this.key) && units !== 'mm' && p.mm !== undefined && p.mm !== null)
+      ? t('{v} мм', { v: `${p.mm > 0 ? '+' : p.mm < 0 ? '−' : ''}${Math.abs(p.mm).toFixed(1)}` }) : '');
 
     let hint = '';
     // Пустое схождение — сразу сказать, откуда его взять: телефон на ободе его
     // не меряет, и это самый частый вопрос.
-    if (!p || !p.has) hint = paramKind(this.key) === 'toe' ? t('нет показаний — струна или камера') : t('нет показаний');
+    if (!p || !p.has) hint = none || (paramKind(this.key) === 'toe' ? t('нет показаний — струна или камера') : t('нет показаний'));
     else if (p.stale) hint = t('датчик молчит');
     else if (!p.spec) hint = t('допуск не задан');
     else if (p.status === 'bad') hint = t('до допуска {v}', { v: fmtGap(this.key, -p.deviation, units, rimMM) });
@@ -259,7 +265,7 @@ export class ValueBox {
     this.glyphEl.textContent = glyphOf(p);
 
     // Для экранного диктора — одной фразой; меняется только вместе с текстом.
-    const aria = `${this.label}: ${p && p.has ? value : t('нет показаний')}. ${p && p.has ? hint : ''}`.trim();
+    const aria = `${this.label}: ${p && p.has ? value : t('нет показаний')}. ${p && p.has ? [hint, rough].filter(Boolean).join(', ') : ''}`.trim();
     if (aria !== this.aria) { this.aria = aria; el.setAttribute('aria-label', aria); }
   }
 }

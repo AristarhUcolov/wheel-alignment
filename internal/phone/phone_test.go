@@ -26,10 +26,10 @@ type simPhone struct {
 	mount    float64   // degrees the phone sits tipped against the bar (camera bump)
 	noise    float64   // m/s², per batch after the phone's own averaging
 	gyroBias geom.Vec3 // deg/s
-	// gyroUnit is what the browser reports per degree a second: 1 by the
-	// specification, π/180 for Chrome on Android before version 66.
-	gyroUnit float64
-	rng      *rand.Rand
+	gain     geom.Vec3 // what each axis shows for one unit, 0 for 1
+	// round is the step the browser rounds acceleration to, 0 when it does not.
+	round float64
+	rng   *rand.Rand
 }
 
 func typicalPhone(seed int64, sign float64) *simPhone {
@@ -48,24 +48,32 @@ func (p *simPhone) read(f frame, omega geom.Vec3, dt float64) Sample {
 	up := geom.V(0, 0, G)
 	ax, ay, az := up.Dot(f.x), up.Dot(f.y), up.Dot(f.z)
 	az += p.cross * ay
-	n := func() float64 { return p.rng.NormFloat64() * p.noise }
+	// One batch: the mean of six readings, each with the sensor's scale, offset
+	// and noise in it and rounded by the browser if it does that.
+	n := func(v, gain, bias float64) float64 {
+		if gain == 0 {
+			gain = 1
+		}
+		if p.round == 0 {
+			return p.sign * (v*gain + bias + p.rng.NormFloat64()*p.noise)
+		}
+		sum := 0.0
+		for i := 0; i < 6; i++ {
+			x := v*gain + bias + p.rng.NormFloat64()*p.noise*math.Sqrt(6)
+			sum += math.Round(x/p.round) * p.round
+		}
+		return p.sign * sum / 6
+	}
 	s := Sample{
 		DT: dt, N: 6, HasGyro: true,
-		AX: p.sign * (ax + p.bias.X + n()),
-		AY: p.sign * (ay + p.bias.Y + n()),
-		AZ: p.sign * (az + p.bias.Z + n()),
-		GX: (omega.Dot(f.x) + p.gyroBias.X) * p.unit(),
-		GY: (omega.Dot(f.y) + p.gyroBias.Y) * p.unit(),
-		GZ: (omega.Dot(f.z) + p.gyroBias.Z) * p.unit(),
+		AX: n(ax, p.gain.X, p.bias.X),
+		AY: n(ay, p.gain.Y, p.bias.Y),
+		AZ: n(az, p.gain.Z, p.bias.Z),
+		GX: omega.Dot(f.x) + p.gyroBias.X,
+		GY: omega.Dot(f.y) + p.gyroBias.Y,
+		GZ: omega.Dot(f.z) + p.gyroBias.Z,
 	}
 	return s
-}
-
-func (p *simPhone) unit() float64 {
-	if p.gyroUnit == 0 {
-		return 1
-	}
-	return p.gyroUnit
 }
 
 func flatUp() frame   { return frame{geom.V(1, 0, 0), geom.V(0, 1, 0), geom.V(0, 0, 1)} }
@@ -94,6 +102,11 @@ type rig struct {
 	now  time.Time
 	id   string
 	last PhoneState
+
+	// How far from straight the wheels end a caster sweep, by the gyroscope,
+	// and how the phone then stands.
+	back float64
+	at   frame
 }
 
 func newRig(t *testing.T) *rig {
@@ -313,7 +326,7 @@ func TestCasterByGyroscope(t *testing.T) {
 
 		before := r.hub.Frame().Params["camber_"+pos.String()].Value
 		r.cmd(phoneRequest{Cmd: "caster"})
-		r.hold(p, f0, 2500*time.Millisecond)
+		r.hold(p, f0, 3500*time.Millisecond)
 		if r.last.Step != StepCasterOut {
 			t.Fatalf("%s: straight-ahead reading not taken: %+v", pos, r.last)
 		}
@@ -372,7 +385,9 @@ func TestPhonePageNeedsTheKey(t *testing.T) {
 	}{
 		{"GET", "/p/wrong", http.StatusNotFound},
 		{"POST", "/p/wrong/data", http.StatusNotFound},
+		{"GET", "/p/wrong/icon.png", http.StatusNotFound},
 		{"GET", "/p/abc123", http.StatusOK},
+		{"GET", "/p/abc123/icon.png", http.StatusOK},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, strings.NewReader(`{"d":"x"}`)))
@@ -381,6 +396,11 @@ func TestPhonePageNeedsTheKey(t *testing.T) {
 		}
 	}
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/p/abc123", nil))
+	if n := strings.Count(rec.Body.String(), `href="/p/abc123/icon.png"`); n != 2 {
+		t.Errorf("the page names its icon %d times, want 2: for the tab and for the home screen", n)
+	}
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/p/abc123/data", strings.NewReader(`{"d":"phone1","wheel":"FR"}`)))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"wheel":"FR"`) {
 		t.Errorf("valid request: %d %s", rec.Code, rec.Body.String())
@@ -440,4 +460,106 @@ func TestForgetPhone(t *testing.T) {
 	if !st.Mounted {
 		t.Error("the phone's calibration was lost on disconnecting — it belongs to the phone")
 	}
+}
+
+// TestPhoneOnTheTableIsNotOnTheWheel: when the flat calibration ends, the phone
+// lies on the table, screen down, and the next step is to press it to the rim.
+// Lying there it must not be taken for pressed already, nor shown as camber,
+// whichever way its sensor is out.
+func TestPhoneOnTheTableIsNotOnTheWheel(t *testing.T) {
+	for dir := 0; dir < 360; dir += 30 {
+		r := newRig(t)
+		p := typicalPhone(int64(dir), 1)
+		p.bias.X, p.bias.Y = 0.15*math.Sin(rad(float64(dir))), 0.15*math.Cos(rad(float64(dir)))
+		r.cmd(phoneRequest{Wheel: "FL"})
+		r.cmd(phoneRequest{Cmd: "flat"})
+		r.hold(p, flatUp(), 3500*time.Millisecond)
+		r.turnOver(p)
+		if st := r.hold(p, flatDown(), 12*time.Second); st.Step != StepMountUp || st.Error != "" {
+			t.Fatalf("offset towards %d°: the phone still lies on the table, but the step is %s (%q)", dir, st.Step, st.Error)
+		}
+		r.shake(p, flatUp())
+		if st := r.hold(p, flatUp(), 4*time.Second); st.Step != StepMountUp || st.Error == "" {
+			t.Fatalf("offset towards %d°: put down screen up, the phone is at %s and says %q", dir, st.Step, st.Error)
+		}
+
+		// The calibration goes on as if nothing had happened, and a calibrated
+		// phone put down on the table has no camber to show.
+		on := spinAxis(align.FL, -0.8, 0)
+		r.hold(p, p.onRim(on, true), 3500*time.Millisecond)
+		r.shake(p, p.onRim(on, false))
+		r.hold(p, p.onRim(on, false), 3500*time.Millisecond)
+		if r.last.Step != StepLive || !r.last.Mounted {
+			t.Fatalf("offset towards %d°: mount calibration did not complete: %+v", dir, r.last)
+		}
+		for name, f := range map[string]frame{"up": flatUp(), "down": flatDown()} {
+			r.shake(p, f)
+			if st := r.hold(p, f, 5*time.Second); st.Camber != nil {
+				t.Errorf("offset towards %d°: lying screen %s, the phone shows a camber of %.1f°", dir, name, *st.Camber)
+			}
+			if x := r.hub.Frame().Params["camber_FL"]; x.Has && math.Abs(x.Value) > 10 {
+				t.Errorf("offset towards %d°: lying screen %s, the phone sent %.1f° to the car", dir, name, x.Value)
+			}
+		}
+	}
+}
+
+// TestCalibrationOverSlowWiFi: a phone that gets a batch through only once in a
+// second or so still finishes its calibration, in about the same time.
+func TestCalibrationOverSlowWiFi(t *testing.T) {
+	for _, every := range []time.Duration{500, 700, 1000, 1200, 1400} {
+		every *= time.Millisecond
+		r := newRig(t)
+		p := typicalPhone(int64(every), 1)
+		hold := func(f frame, want Step) {
+			t.Helper()
+			for i := 0; r.last.Step != want; i++ {
+				if i*int(every) > int(6*time.Second) {
+					t.Fatalf("a batch every %v: still at %s after 6 s, want %s (%s)", every, r.last.Step, want, r.last.Error)
+				}
+				r.now = r.now.Add(every)
+				r.last, _ = r.l.handle(r.id, phoneRequest{Samples: []Sample{p.read(f, geom.Vec3{}, every.Seconds())}})
+			}
+		}
+		on := spinAxis(align.FL, -0.8, 0.1)
+		r.cmd(phoneRequest{Wheel: "FL"})
+		r.cmd(phoneRequest{Cmd: "flat"})
+		hold(flatUp(), StepFlatDown)
+		r.turnOver(p)
+		hold(flatDown(), StepMountUp)
+		r.shake(p, p.onRim(on, true))
+		hold(p.onRim(on, true), StepMountDown)
+		r.shake(p, p.onRim(on, false))
+		hold(p.onRim(on, false), StepLive)
+	}
+}
+
+// TestProgressOnlyInPlace: the bar fills while the phone is held as asked. With
+// the phone still in the previous position it stays empty, however still the
+// phone is — a full bar and nothing happening looks like a fault.
+func TestProgressOnlyInPlace(t *testing.T) {
+	r := newRig(t)
+	p := typicalPhone(31, 1)
+	on := spinAxis(align.FL, -0.8, 0.1)
+	r.cmd(phoneRequest{Wheel: "FL"})
+	r.cmd(phoneRequest{Cmd: "flat"})
+	check := func(what string, f frame, filling bool, step Step) {
+		t.Helper()
+		if st := r.hold(p, f, 1500*time.Millisecond); st.Step != step || (st.Progress > 0.3) != filling {
+			t.Errorf("%s: at %s with the bar at %.0f%%, want %s, filling %v", what, st.Step, 100*st.Progress, step, filling)
+		}
+	}
+	check("on the table, screen up", flatUp(), true, StepFlatUp)
+	r.hold(p, flatUp(), 2*time.Second)
+	check("not turned over yet", flatUp(), false, StepFlatDown)
+	r.turnOver(p)
+	check("turned over", flatDown(), true, StepFlatDown)
+	r.hold(p, flatDown(), 2*time.Second)
+	check("still on the table", flatDown(), false, StepMountUp)
+	r.shake(p, p.onRim(on, true))
+	check("on the rim", p.onRim(on, true), true, StepMountUp)
+	r.hold(p, p.onRim(on, true), 2*time.Second)
+	check("not turned upside down yet", p.onRim(on, true), false, StepMountDown)
+	r.shake(p, p.onRim(on, false))
+	check("upside down", p.onRim(on, false), true, StepMountDown)
 }

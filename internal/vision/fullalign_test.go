@@ -107,7 +107,7 @@ func TestFullOpticalAlignment(t *testing.T) {
 			imgs = append(imgs, renderScene(cam, boards, 3, 0.005, rng))
 		}
 
-		reg, err := vision.RegisterWheel(cam, wheelTg, ref.tg, imgs, vision.DetectOptions{})
+		reg, err := vision.RegisterWheel(cam, wheelTg, ref.tg, vision.Loaded(imgs...), vision.DetectOptions{})
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
@@ -117,23 +117,37 @@ func TestFullOpticalAlignment(t *testing.T) {
 	}
 
 	// ── Link the two floor boards ───────────────────────────────────────────
-	// One photograph from the side with both boards in it. It has to be taken
+	// Photographs from the side with both boards in them. They have to be taken
 	// from up high — phone held above head height — because two boards lying
 	// flat, seen from standing height across a car, are almost edge-on and
-	// cannot be read at all.
-	linkPose := lookAt(geom.V(1300, 3000, 1900), geom.V(1300, 0, 0))
-	linkBoards := []placedBoard{
-		{frontRef, linkPose.Mul(frontRefPose)},
-		{rearRef, linkPose.Mul(rearRefPose)},
+	// cannot be read at all. A single one is enough; several are averaged.
+	var linkImgs []*vision.Gray
+	for _, x := range []float64{1300, 1050, 1500} {
+		linkPose := lookAt(geom.V(x, 3000, 1900), geom.V(1300, 0, 0))
+		linkBoards := []placedBoard{
+			{frontRef, linkPose.Mul(frontRefPose)},
+			{rearRef, linkPose.Mul(rearRefPose)},
+		}
+		assertVisible(t, cam, linkBoards[0], "связующий кадр: передняя напольная")
+		assertVisible(t, cam, linkBoards[1], "связующий кадр: задняя напольная")
+		linkImgs = append(linkImgs, renderScene(cam, linkBoards, 3, 0.005, rng))
 	}
-	assertVisible(t, cam, linkBoards[0], "связующий кадр: передняя напольная")
-	assertVisible(t, cam, linkBoards[1], "связующий кадр: задняя напольная")
-	linkImg := renderScene(cam, linkBoards, 3, 0.005, rng)
-
-	link, err := vision.LinkReferences(cam, []vision.Target{frontRef, rearRef},
-		[]*vision.Gray{linkImg}, vision.DetectOptions{})
+	refs := []vision.Target{frontRef, rearRef}
+	link, err := vision.LinkReferences(cam, refs, vision.Loaded(linkImgs...), vision.DetectOptions{})
 	if err != nil {
 		t.Fatalf("связывание напольных мишеней: %v", err)
+	}
+	var alone []geom.Pose
+	for _, img := range linkImgs {
+		l, err := vision.LinkReferences(cam, refs, vision.Loaded(img), vision.DetectOptions{})
+		if err != nil {
+			t.Fatalf("один связующий кадр: %v", err)
+		}
+		alone = append(alone, l.ToRoot[1])
+	}
+	want := geom.AveragePoses(alone)
+	if _, ang := geom.AxisAngle(want.R.Mul(link.ToRoot[1].R.T())); len(link.Edges) != 3 || geom.Deg(ang) > 0.001 || want.T.Sub(link.ToRoot[1].T).Len() > 1 {
+		t.Errorf("три связующих кадра должны усредняться: разница %.4f°, %d связей", geom.Deg(ang), len(link.Edges))
 	}
 
 	// Check the link against the truth: it should recover the real offset

@@ -5,7 +5,6 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"io"
 	"math"
 	"os"
 
@@ -77,15 +76,6 @@ func FromImage(src image.Image) *Gray {
 		}
 	}
 	return g
-}
-
-// DecodeImage reads a PNG or JPEG.
-func DecodeImage(r io.Reader) (*Gray, error) {
-	src, _, err := image.Decode(r)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("не удалось разобрать изображение: %w"), err)
-	}
-	return FromImage(src), nil
 }
 
 // LoadImage reads a PNG or JPEG from disk.

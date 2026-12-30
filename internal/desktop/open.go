@@ -3,7 +3,9 @@
 package desktop
 
 import (
+	"errors"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -59,4 +61,17 @@ func Open(u string) error {
 		cmd = exec.Command("xdg-open", u)
 	}
 	return cmd.Start()
+}
+
+// OpenFolder shows a folder of this computer in its file manager. Nothing but a
+// folder is opened: a file would be run.
+func OpenFolder(dir string) error {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return errors.New(dir + ": not a folder")
+	}
+	return openFolder(dir)
 }

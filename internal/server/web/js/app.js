@@ -1,15 +1,16 @@
 // Сход-развал — открытый стенд. Каркас интерфейса: шаги, верхняя строка,
 // строка функциональных клавиш, боковая панель, язык, настройки.
 
-import { state, on, emit, api, refreshSession, connectStream, toast, newJob, flushJob, $, $$ } from './state.js';
+import { state, on, emit, api, refreshSession, connectStream, toast, newJob, openJob, flushJob, put, $, $$ } from './state.js';
 import { t, setLang, translateStatic, lang } from './i18n.js';
-import { esc, parseNum } from './fmt.js';
-import { loadPrefs, prefs, flushPrefs } from './prefs.js';
+import { esc, parseNum, parseAngle } from './fmt.js';
+import { loadPrefs, prefs, setPref, flushPrefs } from './prefs.js';
 import * as vehicle from './screens/vehicle.js';
 import * as prep from './screens/prep.js';
 import * as measure from './screens/measure.js';
 import * as live from './screens/live.js';
 import * as report from './screens/report.js';
+import * as journal from './screens/journal.js';
 import * as guide from './screens/guide.js';
 import * as contrib from './screens/contrib.js';
 import * as settings from './screens/settings.js';
@@ -18,7 +19,7 @@ import { maybeWelcome } from './screens/welcome.js';
 import * as phonePanel from './screens/phone.js';
 import { openModal, modalOpen } from './modal.js';
 
-const SCREENS = { vehicle, prep, measure, live, report, guide, contrib, settings, support };
+const SCREENS = { vehicle, prep, measure, live, report, journal, guide, contrib, settings, support };
 const mounted = new Set();
 
 export function go(name, arg) {
@@ -39,9 +40,10 @@ export function go(name, arg) {
   if (SCREENS[name].show) SCREENS[name].show(arg);
   if (name !== 'live') $('#main').scrollTop = 0;
   // Фокус остался на элементе скрытого экрана — переносим в начало нового,
-  // иначе клавиатура «теряется».
+  // иначе клавиатура «теряется». С нижней строки — тоже: у той же клавиши на
+  // новом экране другое дело.
   const a = document.activeElement;
-  if (a && a !== document.body && !a.closest('nav.side, header.top, footer.fkeys, .drawer, .modal-back') && !el.contains(a)) {
+  if (a && a !== document.body && !a.closest('nav.side, header.top, .drawer, .modal-back') && !el.contains(a)) {
     $('#main').focus({ preventScroll: true });
   }
   renderFkeys();
@@ -54,19 +56,23 @@ $('#topPhone').onclick = () => openPhone();
 
 // ── Новая машина ─────────────────────────────────────────────────────
 
-// Всё, что было введено и измерено для прежней машины, уходит: показания,
-// снимки, отметки подготовки, госномер. Калибровки телефонов и камер, свои
-// допуски и настройки остаются.
+// Прежняя машина уходит в журнал со всеми показаниями, снимками, отметками и
+// полями протокола. Ничего не теряется, поэтому и вопросов нет: нажали зря —
+// «Вернуть» в уведомлении. Калибровки телефонов и камер, свои допуски и
+// настройки остаются.
 export async function startNewCar() {
-  const ss = state.session || {};
-  const f = state.frame;
-  const busy = ss.vehicle || ss.has_before || (f && f.measured > 0) || Object.keys(ss.manual || {}).length;
-  if (busy && !confirm(t('Начать новую машину? Показания, снимки «до» и «после», отметки подготовки и поля протокола этой машины будут очищены. Калибровки телефонов и камер останутся.'))) return;
   try {
-    await flushJob();
-    await newJob();
+    const { previous } = await newJob();
     go('vehicle');
-    toast(t('Новая машина: найдите её в базе.'));
+    if (previous) toast(t('Новая машина. Прежняя — в журнале, со всеми замерами.'), false, { label: t('Вернуть'), run: () => backTo(previous) });
+    else toast(t('Новая машина: найдите её в базе.'));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function backTo(id) {
+  try {
+    await openJob(id);
+    go('live');
   } catch (e) { toast(e.message, true); }
 }
 
@@ -82,12 +88,22 @@ export function openPhone() {
 // пропавший замер.
 document.addEventListener('input', e => {
   const el = e.target;
-  if (!el.matches || !el.matches('input[data-num]')) return;
-  const bad = Number.isNaN(parseNum(el.value));
-  el.toggleAttribute('aria-invalid', bad);
-  el.title = bad ? t('Не понял число — например: -0,5 или 0.25') : '';
+  if (!el.matches || !el.matches('input[data-num], input[data-angle]')) return;
+  const angle = el.matches('[data-angle]');
+  const bad = Number.isNaN((angle ? parseAngle : parseNum)(el.value)) && !/^\s*[-−–—+]\s*$/.test(el.value); // минус — ещё не число, но уже не ошибка
+  if (bad) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid');
+  el.title = !bad ? '' : angle ? t('Не понял угол — например: -0,5 или -0°30′') : t('Не понял число — например: -0,5 или 0.25');
 });
 $('#topSettings').onclick = () => go('settings');
+
+// Файл, брошенный мимо поля для снимков, открылся бы вместо программы, а
+// вернуться нечем: адресной строки у её окна нет.
+for (const type of ['dragover', 'drop']) document.addEventListener(type, e => {
+  const field = e.target.closest && e.target.closest('input, textarea');
+  if (e.defaultPrevented || (field && !e.dataTransfer.types.includes('Files'))) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'none';
+});
 
 // ── Ссылки наружу ───────────────────────────────────────────────────
 
@@ -141,23 +157,33 @@ function renderTop() {
     el.innerHTML = `
       <span class="t">${esc(title)}</span>
       <span class="badge ${esc(lim ? lim.source_kind : 'catalog')}">${limTxt}</span>
-      <span class="s">${esc(t('перед: {front} · зад: {rear} · обод {rim}″', { front: ss.front_suspension.name, rear: ss.rear_suspension.name, rim: ss.rim_diameter_in }))}</span>`;
+      ${ss.scope ? `<span class="badge">${ss.scope === 'front' ? t('только передняя ось') : t('только задняя ось')}</span>` : ''}
+      <span class="s">${esc(t('перед: {front} · зад: {rear}', { front: ss.front_suspension.name, rear: ss.rear_suspension.name })
+        + (ss.rim_diameter_in ? ' · ' + t('обод {rim}″', { rim: ss.rim_diameter_in }) : ''))}</span>`;
     el.title = title;
   }
 }
+
+// Датчик, который молчит давно, просто сняли, и в шапке он только теснит название
+// машины; в списке телефонов он остаётся. Больше четырёх сразу не показываем.
+const GONE_AFTER = 300, MAX_PILLS = 4; // с, штук
 
 function renderSources() {
   const f = state.frame;
   const el = $('#topSources');
   if (!state.connected) {
-    el.innerHTML = `<span class="src-pill off">${t('нет связи')}</span>`;
+    put(el, `<span class="src-pill off">${t('нет связи')}</span>`);
     return;
   }
-  const src = (f && f.sources) || [];
-  const html = !src.length
+  const src = ((f && f.sources) || []).filter(s => s.online || s.age_s < GONE_AFTER)
+    .sort((a, b) => Number(b.online) - Number(a.online));
+  const label = s => s.name + (s.wheel ? ' · ' + s.wheel : '');
+  const pill = (on, text, hint) => `<span class="src-pill ${on ? 'on' : 'off'}" title="${esc(hint)}">${esc(text)}</span>`;
+  const shown = src.length > MAX_PILLS ? src.slice(0, MAX_PILLS - 1) : src, rest = src.slice(shown.length);
+  put(el, !src.length
     ? `<span class="src-pill">${t('датчиков нет')}</span>`
-    : src.map(s => `<span class="src-pill ${s.online ? 'on' : 'off'}" title="${esc(s.detail || '')}">${esc(s.name)}${s.wheel ? ' · ' + esc(s.wheel) : ''}</span>`).join('');
-  if (el.innerHTML !== html) el.innerHTML = html;
+    : shown.map(s => pill(s.online, label(s), s.detail || '')).join('')
+      + (rest.length ? pill(rest.some(s => s.online), `+${rest.length}`, rest.map(label).join(', ')) : ''));
 }
 
 function tickClock() {
@@ -247,19 +273,26 @@ function fkeysFor(screen) {
 let currentFkeys = [];
 export function renderFkeys() {
   currentFkeys = fkeysFor(state.screen);
-  const bar = $('#fkeys');
+  const bar = $('#fkeys'), at = document.activeElement;
+  const pressed = bar.contains(at) ? at.dataset.k : ''; // нажали с клавиатуры — фокус останется на этой клавише
   bar.classList.toggle('many', currentFkeys.length > 8);
-  bar.innerHTML = currentFkeys.map((f, i) =>
-    `<button class="fkey${f.on ? ' on' : ''}" data-i="${i}" title="${esc(f.k + ' — ' + f.label)}"${f.on !== undefined ? ` aria-pressed="${f.on ? 'true' : 'false'}"` : ''}><kbd>${f.k}</kbd><span>${esc(f.label)}</span></button>`).join('');
-  $$('.fkey', bar).forEach(b => b.onclick = () => currentFkeys[+b.dataset.i].run());
+  put(bar, currentFkeys.map(f =>
+    `<button class="fkey${f.on ? ' on' : ''}" data-k="${f.k}" title="${esc(f.k + ' — ' + f.label)}"${f.on !== undefined ? ` aria-pressed="${f.on ? 'true' : 'false'}"` : ''}><kbd>${f.k}</kbd><span>${esc(f.label)}</span></button>`).join(''));
+  const again = pressed && !bar.contains(at) && $(`[data-k="${pressed}"]`, bar);
+  if (again) again.focus({ preventScroll: true });
 }
+$('#fkeys').onclick = e => {
+  const b = e.target.closest('.fkey'), f = b && currentFkeys.find(x => x.k === b.dataset.k);
+  if (f) f.run();
+};
 
 document.addEventListener('keydown', e => {
+  const fkey = /^F([1-9]|1[0-2])$/.test(e.key);
+  if (fkey) e.preventDefault(); // F5 не должен перезагружать окно, F3 — открывать поиск
   if (document.querySelector('.modal-back') || modalOpen()) return; // окно поверх ведёт себя само
-  if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-    e.preventDefault(); // F5 не должен перезагружать окно, F3 — открывать поиск
+  if (fkey) {
     const f = currentFkeys.find(x => x.k === e.key);
-    if (f) f.run();
+    if (f && !e.repeat) f.run(); // клавишу держат — нажали всё равно один раз
     return;
   }
   if (e.key === 'Escape') { live.closeParam(); return; }
@@ -297,16 +330,19 @@ async function toggleAuto() {
   } catch (e) { toast(e.message, true); }
 }
 
+let beforeAt = 0;
 export async function snapshot(label) {
+  // F5 нажали дважды подряд: второе нажатие пришлось бы уже на «после».
+  if (label === 'after' && Date.now() - beforeAt < 1000) return;
   try {
+    await flushJob(); // последняя набранная цифра — тоже в снимок
     await api('/api/live/snapshot', { method: 'POST', body: { label } });
+    if (label === 'before') beforeAt = Date.now();
     await refreshSession();
     toast(label === 'before'
       ? t('Снимок «до» сохранён. Регулируйте — затем F5 для снимка «после».')
       : t('Снимок «после» сохранён — отчёт готов (F6).'));
-  } catch (e) {
-    toast(e.status === 409 ? t('Для снимка нужны развал и схождение всех четырёх колёс.') : e.message, true);
-  }
+  } catch (e) { toast(e.message, true); }
 }
 
 // Автоматическое обновление признака «авторегулировка закончилась».
@@ -343,8 +379,18 @@ on('prefs', () => renderFkeys());
   connectStream();
   const want = location.hash.replace('#', '');
   go(SCREENS[want] ? want : (state.session && state.session.vehicle ? 'live' : 'vehicle'));
-  maybeWelcome();
+  if (prefs.welcomed) sayNoWindow(); else maybeWelcome();
 })();
+
+// Своё окно не открылось — почему, сказать один раз; подробности в настройках.
+async function sayNoWindow() {
+  if (prefs.noEngineTold) return;
+  const about = await api('/api/about').catch(() => ({}));
+  if (!about.engine) return;
+  setPref('noEngineTold', true);
+  toast(t('Своё окно не открылось, поэтому программа работает в браузере.'), false,
+    { label: t('Подробнее'), run: () => go('settings') });
+}
 
 window.addEventListener('hashchange', () => {
   const want = location.hash.replace('#', '');

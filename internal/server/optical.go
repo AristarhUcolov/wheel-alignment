@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"sort"
-	"strings"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
@@ -15,15 +15,13 @@ import (
 	"github.com/AristarhUcolov/wheel-alignment/internal/vision"
 )
 
-// The optical endpoints are deliberately per-wheel, and the interface says so.
+// Measuring from photographs: the camera's own calibration, one wheel's camber,
+// and, in optical_align.go, the whole car or one axle. The live camera is in
+// optical_live.go.
 //
-// One camera photographing one wheel at a time gives that wheel's spin axis
-// solidly — and from it camber, once gravity is known. What it does not give,
-// yet, is the four wheels in one shared vehicle frame: that needs cross-wheel
-// registration (a fixed floor reference visible in every shot) which is not
-// built. So the optical mode here measures camber, which it does well, and the
-// string method stays the way to set toe. Claiming a full four-wheel optical
-// alignment would be claiming something the code cannot do.
+// Camber needs nothing but the wheel and the vertical, so one target and a level
+// camera are enough. Toe is a relation between wheels: for that every photograph
+// has a second board in it, lying on the floor.
 
 const maxUpload = 64 << 20 // 64 MiB of photographs per request
 
@@ -34,48 +32,99 @@ func targetFromForm(f *multipart.Form) (vision.Target, error) {
 }
 
 // targetFromPrefix reads a board description from fields named
-// "<prefix>cols" and so on, so one request can describe several boards.
+// "<prefix>cols" and so on, so one request can describe several boards. A
+// description with a gap in it is an error: filled in quietly, it would be a
+// measurement against a board nobody has.
 func targetFromPrefix(f *multipart.Form, prefix string) (vision.Target, error) {
-	t := vision.DefaultTarget()
-	if v := formInt(f, prefix+"cols"); v > 0 {
-		t.Cols = v
+	if !hasPrefixFields(f, prefix) {
+		return vision.DefaultTarget(), nil
 	}
-	if v := formInt(f, prefix+"rows"); v > 0 {
-		t.Rows = v
-	}
-	if v := formFloat(f, prefix+"square_mm"); v > 0 {
-		t.SquareMM = v
-	}
-	if prefix != "" {
-		t.Name = prefix
-	}
+	t := vision.Target{Name: prefix, Cols: formInt(f, prefix+"cols"), Rows: formInt(f, prefix+"rows"),
+		SquareMM: formFloat(f, prefix+"square_mm")}
 	return t, t.Validate()
 }
 
 // hasPrefixFields reports whether a board was described under this prefix.
 func hasPrefixFields(f *multipart.Form, prefix string) bool {
-	return formValue(f, prefix+"cols") != "" || formValue(f, prefix+"rows") != ""
+	return formValue(f, prefix+"cols") != "" || formValue(f, prefix+"rows") != "" || formValue(f, prefix+"square_mm") != ""
 }
 
-func decodeUploads(files []*multipart.FileHeader) ([]*vision.Gray, []string, []string) {
-	var imgs []*vision.Gray
-	var labels, failed []string
-	for _, fh := range files {
+// photo is an uploaded photograph: what it says about itself, or why it cannot
+// be read. It is unpacked when its turn comes.
+type photo struct {
+	vision.PhotoHeader
+	file *multipart.FileHeader
+	err  error
+}
+
+// openPhotos looks into a series of photographs, in the order of their names:
+// "photograph 3" then means the same to the program and to the person, whatever
+// order the browser sent them in.
+func openPhotos(files []*multipart.FileHeader) []photo {
+	sort.Slice(files, func(i, j int) bool { return files[i].Filename < files[j].Filename })
+	out := make([]photo, len(files))
+	for i, fh := range files {
+		out[i].file = fh
 		f, err := fh.Open()
 		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", fh.Filename, err))
+			out[i].err = err
 			continue
 		}
-		img, err := vision.DecodeImage(f)
+		out[i].PhotoHeader, out[i].err = vision.ReadPhotoHeader(f)
 		f.Close()
-		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", fh.Filename, err))
-			continue
-		}
-		imgs = append(imgs, img)
-		labels = append(labels, fh.Filename)
 	}
-	return imgs, labels, failed
+	return out
+}
+
+func pictures(photos []photo) vision.Pictures {
+	pics := vision.Pictures{Load: func(i int) (*vision.Gray, error) {
+		if err := photos[i].err; err != nil {
+			return nil, err
+		}
+		f, err := photos[i].file.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return vision.DecodeImage(f)
+	}}
+	for _, p := range photos {
+		pics.Names = append(pics.Names, p.file.Filename)
+	}
+	return pics
+}
+
+// fits reports a photograph the camera's calibration is not about. Another zoom
+// step, another lens of the same phone, a messenger that shrinks pictures: each
+// changes what a pixel means, and nothing in the angles would show it.
+func fits(cam vision.Camera, photos []photo) error {
+	for _, p := range photos {
+		if p.err == nil && (p.W != cam.Width || p.H != cam.Height) {
+			return errors.New(i18n.F("%s: размер снимка %d×%d, а камера откалибрована для %d×%d. Снимайте той же камерой с тем же увеличением и переносите снимки файлами: мессенджеры их уменьшают.",
+				p.file.Filename, p.W, p.H, cam.Width, cam.Height))
+		}
+	}
+	return nil
+}
+
+// downIn is which way is down in photographs taken by a camera that stood still.
+func downIn(photos []photo) (geom.Vec3, error) {
+	var first *photo
+	for i := range photos {
+		p := &photos[i]
+		switch {
+		case p.err != nil:
+		case first == nil:
+			first = p
+		case p.Down != first.Down:
+			return p.Down, errors.New(i18n.F("Между снимками %s и %s телефон повернули, а для развала камера должна стоять неподвижно и по уровню. Переснимите серию с опоры.",
+				first.file.Filename, p.file.Filename))
+		}
+	}
+	if first == nil {
+		return geom.V(0, 1, 0), nil
+	}
+	return first.Down, nil
 }
 
 // calibrate runs Zhang's method on uploaded board photographs and returns a
@@ -97,23 +146,16 @@ func (s *Server) calibrate(w http.ResponseWriter, r *http.Request) {
 			i18n.T("нужно минимум 3 снимка мишени, а лучше 10–20 — под разными углами и по всему кадру")))
 		return
 	}
-	// Deterministic order so the "snapshot N" labels match what the operator
-	// uploaded rather than the browser's arbitrary ordering.
-	sort.Slice(files, func(i, j int) bool { return files[i].Filename < files[j].Filename })
-
-	imgs, labels, failed := decodeUploads(files)
-	if len(imgs) < 3 {
-		writeErr(w, http.StatusBadRequest, errors.New(i18n.F("удалось прочитать только %d снимков: %s", len(imgs), strings.Join(failed, "; "))))
-		return
-	}
-
-	res, err := vision.CalibrateFromImages(target, imgs, labels, vision.CalibrateOptions{})
+	res, err := vision.CalibrateFromImages(target, pictures(openPhotos(files)), vision.CalibrateOptions{})
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	for _, f := range failed {
-		res.Warnings = append(res.Warnings, i18n.F("Файл не прочитан — %s", f))
+	// The program remembers the camera, so that nobody has to look for a file
+	// before every measurement — but not one it would not trust itself.
+	grade := calibrationGrade(res)
+	if grade != "bad" {
+		s.optLive.rememberCamera(res.Camera)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -123,7 +165,7 @@ func (s *Server) calibrate(w http.ResponseWriter, r *http.Request) {
 		"coverage_fraction": res.CoverageFraction,
 		"tilt_spread_deg":   res.TiltSpreadDeg,
 		"views_used":        len(res.PerViewRMSPx),
-		"quality":           calibrationGrade(res),
+		"quality":           grade,
 		"warnings":          res.Warnings,
 	})
 }
@@ -147,19 +189,18 @@ func (s *Server) opticalCamber(w http.ResponseWriter, r *http.Request) {
 	}
 	form := r.MultipartForm
 
-	target, err := targetFromForm(form)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-
-	cam, err := cameraFromForm(form)
+	cam, err := s.photoCamera(form)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
 	pos, err := positionFromForm(form)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	target, err := s.wheelBoard(form, pos, "")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -171,10 +212,17 @@ func (s *Server) opticalCamber(w http.ResponseWriter, r *http.Request) {
 			i18n.T("нужно минимум 3 снимка колеса, провёрнутого между кадрами")))
 		return
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Filename < files[j].Filename })
-	imgs, _, failed := decodeUploads(files)
+	photos := openPhotos(files)
+	down, err := downIn(photos)
+	if err == nil {
+		err = fits(cam, photos)
+	}
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err)
+		return
+	}
 
-	res, err := vision.WheelSpinAxis(cam, target, imgs, vision.DetectOptions{})
+	res, err := vision.WheelSpinAxis(cam, target, pictures(photos), vision.DetectOptions{})
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"error":  err.Error(),
@@ -185,24 +233,26 @@ func (s *Server) opticalCamber(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Gravity, in the camera frame. Default: a levelled camera, where down in
-	// the world is down in the image. The +Y-down camera convention makes that
-	// (0, 1, 0).
-	gravity := geom.V(0, 1, 0)
-	levelAssumed := true
+	// the world is down in the picture — the way it is looked at, not the way
+	// it is stored.
+	gravity, levelAssumed := down, true
 	if g, ok := gravityFromForm(form); ok {
 		gravity, levelAssumed = g, false
 	}
 
 	camber := vision.CamberFromSpinAxis(res.Axis, gravity)
+	if math.Abs(camber) > maxCamberDeg {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":  i18n.F("Получился развал %.0f° — так колесо стоять не может. Проверьте, что камера стояла сбоку от колеса ровно по уровню и что на снимках та мишень, которая выбрана.", camber),
+			"frames": res.Frames,
+			"used":   res.Used,
+		})
+		return
+	}
 
 	warnings := append([]string(nil), res.Warnings...)
-	for _, f := range failed {
-		warnings = append(warnings, i18n.F("Файл не прочитан — %s", f))
-	}
 	if levelAssumed {
-		warnings = append(warnings, i18n.T("Развал посчитан в предположении, что камера стояла строго горизонтально "+
-			"(по уровню). Если камера была наклонена, развал сместится ровно на этот наклон — "+
-			"выставьте камеру по пузырьковому уровню или укажите её наклон."))
+		warnings = append(warnings, i18n.T("Развал посчитан так, будто камера стояла ровно по уровню: её наклон целиком входит в ответ. Нет уровня — сделайте полный замер: там отсчёт идёт от мишени на полу."))
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -218,6 +268,36 @@ func (s *Server) opticalCamber(w http.ResponseWriter, r *http.Request) {
 		"level_assumed":    levelAssumed,
 		"warnings":         warnings,
 	})
+}
+
+// errNoCamera is a request that brings no calibration of its own.
+var errNoCamera = i18n.Err("Сначала откалибруйте камеру — вкладка «Калибровка камеры» — или выберите файл camera.json от прошлой калибровки.")
+
+// photoCamera is the camera the photographs were taken with: the file sent along
+// with them, which the program then remembers, or the one it remembers.
+func (s *Server) photoCamera(f *multipart.Form) (vision.Camera, error) {
+	cam, err := cameraFromForm(f)
+	if err == nil && firstFile(f, "camera") != nil {
+		s.optLive.rememberCamera(cam)
+	}
+	if errors.Is(err, errNoCamera) {
+		if c, ok := s.optLive.camera(); ok {
+			return c, nil
+		}
+	}
+	return cam, err
+}
+
+// wheelBoard is the board on a wheel: described in the request, for this wheel
+// or for all of them, or else the one the program prints for it.
+func (s *Server) wheelBoard(f *multipart.Form, p align.Position, common string) (vision.Target, error) {
+	for _, prefix := range []string{"wheel_" + p.String() + "_", common} {
+		if hasPrefixFields(f, prefix) {
+			return targetFromPrefix(f, prefix)
+		}
+	}
+	wheels, _ := s.optLive.boards()
+	return wheels[p], nil
 }
 
 func cameraFromForm(f *multipart.Form) (vision.Camera, error) {
@@ -241,8 +321,7 @@ func cameraFromForm(f *multipart.Form) (vision.Camera, error) {
 		}
 		return c, c.Validate()
 	}
-	return vision.Camera{}, errors.New(
-		i18n.T("не приложена калибровка камеры (camera.json). Сначала откалибруйте камеру: wheelalign calibrate"))
+	return vision.Camera{}, errNoCamera
 }
 
 func positionFromForm(f *multipart.Form) (align.Position, error) {

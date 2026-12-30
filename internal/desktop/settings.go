@@ -2,8 +2,6 @@ package desktop
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 )
 
 // Settings are the program's own preferences, kept in the user data
@@ -25,24 +23,17 @@ type Settings struct {
 // start over.
 func LoadSettings(path string) Settings {
 	var s Settings
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &s)
 	}
 	return s
 }
 
-// SaveSettings writes the settings file atomically.
+// SaveSettings writes the settings file.
 func SaveSettings(path string, s Settings) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return WriteFile(path, append(b, '\n'), 0o644)
 }

@@ -2,13 +2,16 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/desktop"
+	"github.com/AristarhUcolov/wheel-alignment/internal/server"
 	"github.com/AristarhUcolov/wheel-alignment/internal/specs"
 )
 
@@ -122,5 +125,27 @@ func TestMakesForBrowsing(t *testing.T) {
 		if r.Make != "ГАЗ" {
 			t.Errorf("make filter let through %q", r.Make)
 		}
+	}
+}
+
+// TestShowData: the button next to the data folder's address opens that folder
+// and no other, and says so when it cannot.
+func TestShowData(t *testing.T) {
+	srv := testServer(t)
+	dir := t.TempDir()
+	srv.SetDataDir(dir)
+	post := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/data-folder", nil))
+		return rec
+	}
+	var opened []string
+	defer server.SetOpenFolder(func(d string) error { opened = append(opened, d); return nil })()
+	if rec := post(); rec.Code != http.StatusOK || len(opened) != 1 || opened[0] != dir {
+		t.Errorf("status %d, opened %q, want %q", rec.Code, opened, dir)
+	}
+	server.SetOpenFolder(func(string) error { return errors.New("no file manager") })
+	if rec := post(); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "no file manager") {
+		t.Errorf("a failure: status %d, %s", rec.Code, rec.Body)
 	}
 }

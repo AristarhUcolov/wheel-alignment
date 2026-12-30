@@ -3,9 +3,6 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
-	"image"
-	"image/color"
-	"image/png"
 	"math"
 	"math/rand"
 	"mime/multipart"
@@ -49,50 +46,7 @@ func opticalTestCamera() vision.Camera {
 // casting through the real lens model, as in the vision tests.
 func renderBoardPNG(t *testing.T, cam vision.Camera, tg vision.Target, pose geom.Pose, noise float64, rng *rand.Rand) []byte {
 	t.Helper()
-	img := image.NewGray(image.Rect(0, 0, cam.Width, cam.Height))
-	s := tg.SquareMM
-	wMM, hMM := float64(tg.Cols+1)*s, float64(tg.Rows+1)*s
-	x0, y0 := -wMM/2, -hMM/2
-	inv := pose.Inverse()
-	normal := pose.R.Col(2)
-	planeD := pose.T.Dot(normal)
-
-	for py := 0; py < cam.Height; py++ {
-		for px := 0; px < cam.Width; px++ {
-			var sum float64
-			const super = 3
-			for sy := 0; sy < super; sy++ {
-				for sx := 0; sx < super; sx++ {
-					u := float64(px) - 0.5 + (float64(sx)+0.5)/super
-					v := float64(py) - 0.5 + (float64(sy)+0.5)/super
-					d := cam.Ray(vision.Point2{X: u, Y: v})
-					den := d.Dot(normal)
-					if math.Abs(den) < 1e-9 {
-						sum += 0.45
-						continue
-					}
-					q := inv.Apply(d.Scale(planeD / den))
-					if q.X < x0 || q.Y < y0 || q.X >= x0+wMM || q.Y >= y0+hMM {
-						sum += 0.45
-						continue
-					}
-					ix, iy := int(math.Floor((q.X-x0)/s)), int(math.Floor((q.Y-y0)/s))
-					if (ix+iy)%2 == 0 {
-						sum += 0.12
-					} else {
-						sum += 0.88
-					}
-				}
-			}
-			val := sum/(super*super) + rng.NormFloat64()*noise
-			img.SetGray(px, py, color.Gray{Y: uint8(math.Max(0, math.Min(255, val*255)))})
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
+	return renderScenePNG(t, cam, []sceneBoard{{tg, pose}}, noise, rng)
 }
 
 type upload struct {
@@ -194,7 +148,7 @@ func TestOpticalCamberEndpoint(t *testing.T) {
 	camPos := geom.V(-300, 1700, 315)
 	fwd := wheel.Center.Sub(camPos)
 	fwd = geom.V(fwd.X, fwd.Y, 0).Unit() // keep the optical axis horizontal → level camera
-	right := geom.V(0, 0, 1).Cross(fwd).Unit()
+	right := fwd.Cross(geom.V(0, 0, 1)).Unit()
 	down := geom.V(0, 0, -1)
 	rCam := geom.FromRows(right, down, fwd)
 	vehicleToCam := geom.Pose{R: rCam, T: rCam.MulVec(camPos).Neg()}

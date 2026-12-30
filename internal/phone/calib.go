@@ -38,6 +38,21 @@
 //     is δ. It also absorbs the accelerometer's cross-axis sensitivity from the
 //     y axis into z, which reverses with the phone for the same reason and
 //     would otherwise be worth another half degree.
+//
+// The same readings give two more things for nothing. Gravity in the plane of
+// the screen reverses with the phone on the bar and the sensor's offset there
+// does not; and how much the sensor shows for the whole of gravity, along the
+// screen and out of it, is how true its scale is. An offset of 0.3 m/s² along
+// the screen makes every tilt 3% too large: nothing much for camber, a fifth of
+// a degree for a caster of six.
+//
+// # What the browser does to it
+//
+// Chrome and every browser made from it round acceleration to 0.1 m/s², which
+// is a step of 0.6° of tilt, as the W3C specification now asks; Firefox and
+// Safari pass on what the sensor gives. No averaging takes the rounding out: a
+// phone lying still shows the same rounded number a hundred times over. The
+// page notices it and says so: see Device.coarse.
 package phone
 
 import (
@@ -52,6 +67,14 @@ const G = 9.80665
 
 // Sample is one batch from the phone: sensor readings averaged over DT seconds.
 type Sample struct {
+	// I numbers the batches of one page from one up: a batch that never came
+	// leaves a hole, and one sent again after a broken connection is known
+	// for what it is. Zero from a page that does not number them.
+	I int `json:"i,omitempty"`
+	// Lost says the page itself missed something just before this batch: the
+	// screen was off, or the browser gave no events for a while.
+	Lost bool `json:"lost,omitempty"`
+
 	DT float64 `json:"dt"`
 	N  int     `json:"n"`
 	// Mean accelerationIncludingGravity, m/s², in the device frame
@@ -59,8 +82,9 @@ type Sample struct {
 	AX float64 `json:"ax"`
 	AY float64 `json:"ay"`
 	AZ float64 `json:"az"`
-	// Mean rotation rate, deg/s, about device x, y and z (W3C beta, gamma,
-	// alpha). HasGyro is false on phones without a gyroscope.
+	// Mean rotation rate, deg/s, about device x, y and z (alpha, beta and
+	// gamma of a devicemotion event, in this order; those of deviceorientation
+	// are other angles). HasGyro is false on phones without a gyroscope.
 	GX      float64 `json:"gx"`
 	GY      float64 `json:"gy"`
 	GZ      float64 `json:"gz"`
@@ -78,12 +102,15 @@ type Calibration struct {
 	Mount   float64 `json:"mount"` // degrees, for the phone upright
 	Mounted bool    `json:"mounted"`
 
-	// GyroScale turns the page's rotation rates into degrees a second: 1 for
-	// browsers that follow the specification, 180/π for Chrome on Android
-	// before version 66, which gave radians a second. It is found while the
-	// phone is turned over in the flat calibration; 0 — not known yet —
-	// counts as 1.
-	GyroScale float64 `json:"gyro_scale,omitempty"`
+	// BiasX and BiasY are the zero offset in the plane of the screen, along the
+	// way the phone stood on the bar, m/s² in the Sign-corrected frame. GainZ
+	// and GainXY are what the sensor shows for one unit of acceleration, out of
+	// the screen and in its plane. 0 — not known, as in the calibrations of
+	// earlier versions — counts as 1.
+	BiasX  float64 `json:"bias_x,omitempty"`
+	BiasY  float64 `json:"bias_y,omitempty"`
+	GainZ  float64 `json:"gain_z,omitempty"`
+	GainXY float64 `json:"gain_xy,omitempty"`
 
 	At time.Time `json:"at"`
 }
@@ -91,20 +118,22 @@ type Calibration struct {
 // Ready reports whether the phone can be trusted for camber.
 func (c Calibration) Ready() bool { return c.Flat && c.Mounted }
 
-func (c Calibration) gyroScale() float64 {
-	if c.GyroScale > 0 {
-		return c.GyroScale
+// known is a scale, or 1 while it has not been measured.
+func known(scale float64) float64 {
+	if scale > 0 {
+		return scale
 	}
 	return 1
 }
 
-// up returns the Sign- and bias-corrected reaction vector.
+// up returns the reaction vector with the sensor's sign, offsets and scale put
+// right.
 func (c Calibration) up(s Sample) (x, y, z float64) {
 	sign := c.Sign
 	if sign == 0 {
 		sign = 1
 	}
-	return sign * s.AX, sign * s.AY, sign*s.AZ - c.BiasZ
+	return (sign*s.AX - c.BiasX) / known(c.GainXY), (sign*s.AY - c.BiasY) / known(c.GainXY), (sign*s.AZ - c.BiasZ) / known(c.GainZ)
 }
 
 // tilt is the measured angle of the phone's z axis below horizontal, in
@@ -115,17 +144,37 @@ func (c Calibration) tilt(s Sample) (tilt, roll float64) {
 	return deg(math.Atan2(-z, math.Hypot(x, y))), deg(math.Atan2(x, y))
 }
 
+// maxLean is how far the phone may lean, in degrees, and still be a phone held
+// against a wheel. No road wheel leans half as much.
+const maxLean = 30.0
+
+// stands tells how the phone is held: +1 upright, −1 upside down, 0 neither —
+// turned more than about 30° away from both, or leaning too far. A phone lying
+// on the table is neither. What is left of gravity in its plane is the
+// sensor's own offset, and a roll made of that says "upright" to one phone in
+// six: always the same one, every time it is put down.
+func (c Calibration) stands(s Sample) int {
+	t, roll := c.tilt(s)
+	switch cr := math.Cos(rad(roll)); {
+	case math.Abs(t) > maxLean:
+		return 0
+	case cr >= 0.85:
+		return 1
+	case cr <= -0.85:
+		return -1
+	}
+	return 0
+}
+
 // Camber converts a sample into camber, degrees. ok is false when the phone is
-// held too far from upright or upside down for the mount correction to apply.
+// held too far from upright or upside down: the mount offset was measured in
+// those two positions, and in between it is not known.
 func (c Calibration) Camber(s Sample) (camber float64, ok bool) {
 	t, roll := c.tilt(s)
-	cr := math.Cos(rad(roll))
-	// The mount offset was measured upright and upside down; in between it is
-	// not known, so readings more than about 30° off either are refused.
-	if math.Abs(cr) < 0.85 {
+	if c.stands(s) == 0 {
 		return t, false
 	}
-	return t - c.Mount*cr, true
+	return t - c.Mount*math.Cos(rad(roll)), true
 }
 
 // Errors from the calibration procedures, phrased for the phone's screen.
@@ -137,12 +186,16 @@ var (
 	ErrBadMount   = i18n.Err("разница больше 5° — телефон прижат к планке неровно; прижмите плотнее и повторите")
 )
 
-// SolveFlat computes Sign and BiasZ from the screen-up and screen-down means.
-func SolveFlat(up, down Sample) (sign, bias float64, err error) {
+// SolveFlat computes Sign, BiasZ and GainZ from the screen-up and screen-down
+// means.
+func SolveFlat(up, down Sample) (sign, bias, gain float64, err error) {
+	lean := math.Inf(1) // gravity across the screen: how far off level the table is
 	for _, s := range []Sample{up, down} {
-		if math.Hypot(s.AX, s.AY) > 1.5 { // more than ~9° off flat
-			return 0, 0, ErrNotFlat
+		across := math.Hypot(s.AX, s.AY)
+		if across > maxFlatTilt {
+			return 0, 0, 0, ErrNotFlat
 		}
+		lean = math.Min(lean, across)
 	}
 	sign = 1
 	if up.AZ < 0 {
@@ -150,40 +203,52 @@ func SolveFlat(up, down Sample) (sign, bias float64, err error) {
 	}
 	zu, zd := sign*up.AZ, sign*down.AZ
 	if zd > 0 {
-		return 0, 0, ErrNotFlipped
+		return 0, 0, 0, ErrNotFlipped
 	}
-	if g := (zu - zd) / 2; g < G*0.93 || g > G*1.07 {
-		return 0, 0, ErrBadGravity
+	gain = (zu - zd) / 2 / math.Sqrt(G*G-lean*lean)
+	if !plausibleGain(gain) {
+		return 0, 0, 0, ErrBadGravity
 	}
-	return sign, (zu + zd) / 2, nil
+	return sign, (zu + zd) / 2, gain, nil
 }
 
-// SolveMount computes the mount offset from the upright and upside-down means
+// plausibleGain reports whether a sensor can be out by this much: gravity shown
+// 7% too large or too small is a phone that moved, or a broken one.
+func plausibleGain(g float64) bool { return g >= 0.93 && g <= 1.07 }
+
+// SolveMount completes the calibration from the upright and upside-down means
 // taken at the same spot on the bar. It also returns the camber at that spot,
 // which both readings agree on once the offset is removed.
-func (c Calibration) SolveMount(upright, flipped Sample) (mount, camber float64, err error) {
-	t1, r1 := c.tilt(upright)
-	t2, r2 := c.tilt(flipped)
-	if math.Cos(rad(r1)) < 0.85 || math.Cos(rad(r2)) > -0.85 {
-		return 0, 0, ErrNotUpright
+func (c Calibration) SolveMount(upright, flipped Sample) (done Calibration, camber float64, err error) {
+	if c.stands(upright) != 1 || c.stands(flipped) != -1 {
+		return c, 0, ErrNotUpright
 	}
-	mount = (t1 - t2) / 2
-	if math.Abs(mount) > 5 {
-		return 0, 0, ErrBadMount
+	// The sensor in the plane of the screen, afresh. Gravity points opposite
+	// ways in the two readings, so the point half way between them is the
+	// offset — exactly so along the line that joins them, which is the vertical
+	// and the only direction that counts: across it the point also holds
+	// whatever the hand turned the phone by other than half a turn.
+	c.BiasX, c.BiasY, c.GainXY = 0, 0, 0
+	x1, y1, z1 := c.up(upright)
+	x2, y2, z2 := c.up(flipped)
+	span := math.Hypot(x1-x2, y1-y2)
+	ux, uy := (x1-x2)/span, (y1-y2)/span
+	off := (x1+x2)/2*ux + (y1+y2)/2*uy
+	skew := math.Atan2(x1, y1) - math.Atan2(-x2, -y2)
+	gain := span / 2 / (math.Sqrt(G*G-(z1*z1+z2*z2)/2) * math.Cos(skew/2))
+	if !plausibleGain(gain) {
+		return c, 0, ErrBadGravity
 	}
-	return mount, (t1 + t2) / 2, nil
-}
+	c.BiasX, c.BiasY, c.GainXY = off*ux, off*uy, gain
 
-// VerticalRate is the rotation rate about the vertical, deg/s: the steering
-// rate when the phone rides on a steered wheel. The rate vector is projected
-// onto the measured up direction, so the phone need not be exactly upright.
-func (c Calibration) VerticalRate(s Sample) float64 {
-	x, y, z := c.up(s)
-	n := math.Sqrt(x*x + y*y + z*z)
-	if n < 1 {
-		return 0
+	t1, _ := c.tilt(upright)
+	t2, _ := c.tilt(flipped)
+	c.Mount = (t1 - t2) / 2
+	if math.Abs(c.Mount) > 5 {
+		return c, 0, ErrBadMount
 	}
-	return (s.GX*x + s.GY*y + s.GZ*z) / n * c.gyroScale()
+	c.Mounted = true
+	return c, (t1 + t2) / 2, nil
 }
 
 func deg(r float64) float64 { return r * 180 / math.Pi }

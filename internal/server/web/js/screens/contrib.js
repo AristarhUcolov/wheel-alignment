@@ -1,29 +1,21 @@
 // Внести допуски из руководства: проверка, сохранение у себя, файл для проекта.
 
 import { state, api, toast, updateSession, h, $, $$ } from '../state.js';
-import { esc, fmtDM, parseNum } from '../fmt.js';
+import { esc, fmtDM, parseNum, parseAngle } from '../fmt.js';
 import { t } from '../i18n.js';
 import { go } from '../app.js';
+import { parseRim } from '../rim.js';
 
 let root, susp = null;
 
-// Угол так, как его печатают в руководствах: «0°30'», «-0 30», «+1°15′»,
-// «0,5». Минуты — это не десятые доли градуса: 0°30' = 0,5°.
-export function parseAngle(s) {
-  if (s === null || s === undefined) return null;
-  s = String(s).trim().replace(/[−–]/g, '-').replace(',', '.');
-  if (!s) return null;
-  const m = s.match(/^([+-]?)\s*(\d+(?:\.\d+)?)\s*(?:°|º|град\.?|deg\.?|\s)\s*(\d+(?:\.\d+)?)?\s*['′’]?\s*$/);
-  if (m && m[3] !== undefined) {
-    const v = parseFloat(m[2]) + parseFloat(m[3]) / 60;
-    return m[1] === '-' ? -v : v;
-  }
-  const d = s.match(/^([+-]?\d+(?:\.\d+)?)\s*°?$/);
-  if (d) return parseFloat(d[1]);
-  const mm = s.match(/^([+-]?)\s*(\d+(?:\.\d+)?)\s*['′’]$/);
-  if (mm) { const v = parseFloat(mm[2]) / 60; return mm[1] === '-' ? -v : v; }
-  return NaN;
-}
+// Своя запись, которую правят. Чего в форме нет — номинал не посередине,
+// условия, ссылка, — при правке не пропадает, и цифра, которую не трогали,
+// остаётся той же, а не пересчитанной из показанных минут.
+let own = null;
+
+// Машина, для которой открыта форма, и правили ли её. Пока правят, на стенде
+// могут выбрать другую — набранное всё равно относится к этой.
+let subject = null, dirty = false;
 
 const AX = () => [
   { k: 'camber', n: t('Развал'), hint: t('«+» — верх колеса наружу'), axles: ['front', 'rear'] },
@@ -32,13 +24,32 @@ const AX = () => [
   { k: 'total_toe', n: t('Суммарное схождение, в градусах'), hint: t('«+» — колёса сходятся спереди'), axles: ['front', 'rear'] },
 ];
 
-export function mount(el) { root = el; }
+export function mount(el) {
+  root = el;
+  for (const ev of ['input', 'change']) root.addEventListener(ev, () => { dirty = true; });
+}
 
+// Заглянули в инструкцию проверить знак и вернулись — набранное на месте.
 export async function show() {
-  if (!susp) {
-    try { susp = await api('/api/suspensions'); } catch (e) { toast(e.message, true); return; }
-  }
+  if (dirty) { renderKept(); return; }
+  await open();
+}
+
+async function open() {
+  const v = (state.session || {}).vehicle || null;
+  try {
+    if (!susp) susp = await api('/api/suspensions');
+    own = v && v.local ? (await api('/api/specs/' + encodeURIComponent(v.id))).spec : null;
+  } catch (e) { toast(e.message, true); return; }
+  subject = v;
+  dirty = false;
   render();
+}
+
+function renderKept() {
+  const box = $('#cKept', root);
+  box.innerHTML = `<div class="note" style="margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 260px">${t('Здесь то, что вы уже набрали. Не нужно — начните с чистой формы.')}</span><button class="btn small" id="cFresh">${t('Чистая форма')}</button></div>`;
+  $('#cFresh', box).onclick = async () => { await open(); $('#cMake', root).focus(); };
 }
 
 function sel(id, list, cur) {
@@ -47,8 +58,7 @@ function sel(id, list, cur) {
 
 function render() {
   const ss = state.session || {};
-  const v = ss.vehicle && ss.vehicle.source_kind !== 'class_guidance' ? ss.vehicle : null;
-  const own = v && v.local ? ss.spec : null; // свои допуски — предзаполняем цифрами
+  const v = subject && subject.source_kind !== 'class_guidance' ? subject : null;
   const pre = {
     make: v ? v.make : '', model: v ? v.model : '', cls: v ? v.class : '',
     front: ss.front_suspension ? ss.front_suspension.id : '', rear: ss.rear_suspension ? ss.rear_suspension.id : '',
@@ -72,6 +82,7 @@ function render() {
     <div style="max-width:1080px">
       <h1>${t('Внести допуски из руководства')}</h1>
       <div class="warn" style="margin:10px 0 16px"><b>${t('Вносите только то, что видите в документе.')}</b> ${t('Выдуманный угол развала — это не опечатка, а съеденная за сезон резина. Пустое поле лучше выдуманного: программа честно покажет «нет данных».')}</div>
+      <div id="cKept"></div>
 
       <div class="panel">
         <h3 style="margin-top:0">${t('Автомобиль')}</h3>
@@ -85,7 +96,7 @@ function render() {
             ${classes.map(([k, n]) => `<option value="${k}"${k === pre.cls ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
           <label class="f">${t('Передняя подвеска')}${sel('cFront', susp.front, pre.front)}</label>
           <label class="f">${t('Задняя подвеска')}${sel('cRear', susp.rear, pre.rear)}</label>
-          <label class="f">${t('Диаметр обода, дюймы')}<input type="text" inputmode="decimal" data-num id="cRim" value="${pre.rim}">
+          <label class="f">${t('Диаметр обода, дюймы')}<input type="text" id="cRim" placeholder="205/65 R15" autocomplete="off" value="${pre.rim}">
             <small>${t('Обязателен, если схождение в миллиметрах: «3 мм» на 13″ и на 17″ — разные углы.')}</small></label>
         </div>
       </div>
@@ -152,6 +163,8 @@ function render() {
       $(`[data-method="${ax}"]`, root).value = a.toe_method || a.camber_method || '';
     }
   }
+  // Что стояло в поле с самого начала: по этому видно, что человек изменил.
+  $$('input[type=text]', root).forEach(i => { i.dataset.was = i.value; });
   $('#cCheck', root).onclick = () => check(false);
   $('#cSave', root).onclick = () => check(true);
 }
@@ -165,12 +178,34 @@ function showParsed(ax, k) {
   out.textContent = `= ${lo === null ? '?' : fmtDM(lo)} … ${hi === null ? '?' : fmtDM(hi)}`;
 }
 
-// Условия, которых нет в форме (бак, высота кузова), при правке своих
-// допусков не должны пропадать.
-function ownConditions() {
-  const ss = state.session || {};
-  const own = ss.vehicle && ss.vehicle.local && ss.spec ? ss.spec : null;
-  return own && own.conditions ? { ...own.conditions } : {};
+const touched = el => el.value.trim() !== (el.dataset.was || '').trim();
+
+// Чего нельзя молча пропустить: поле с непонятным числом и диапазон, у
+// которого заполнена одна граница. Пропавшая при сохранении цифра хуже отказа.
+function problems() {
+  const out = [];
+  const pair = (name, lo, hi, parse) => {
+    const a = parse(lo.value), b = parse(hi.value);
+    const bad = Number.isNaN(a) || Number.isNaN(b);
+    if (bad) out.push(t('{name}: не понял число.', { name }));
+    else if ((a === null) !== (b === null)) out.push(t('{name}: заполните обе границы, «от» и «до», или ни одной.', { name }));
+  };
+  for (const ax of ['front', 'rear']) {
+    const axle = ax === 'front' ? t('Передняя ось') : t('Задняя ось');
+    for (const a of AX()) {
+      if (!a.axles.includes(ax)) continue;
+      pair(`${axle}, ${a.n}`, $(`[data-ax="${ax}"][data-k="${a.k}"][data-b="min"]`, root), $(`[data-ax="${ax}"][data-k="${a.k}"][data-b="max"]`, root), parseAngle);
+    }
+    pair(`${axle}, ${t('Суммарное схождение в мм')}`, $(`[data-mm="${ax}"][data-b="min"]`, root), $(`[data-mm="${ax}"][data-b="max"]`, root), parseNum);
+  }
+  for (const [id, name] of [['#cXCam', t('Разница развала лев./прав.')], ['#cXCas', t('Разница кастера лев./прав.')], ['#cThr', t('Угол тяги')]]) {
+    if (Number.isNaN(parseAngle($(id, root).value))) out.push(t('{name}: не понял число.', { name }));
+  }
+  for (const [id, name] of [['#cFrom', t('Год начала выпуска')], ['#cTo', t('Год окончания')]]) {
+    if (Number.isNaN(parseNum($(id, root).value))) out.push(t('{name}: не понял число.', { name }));
+  }
+  if (!parseRim($('#cRim', root).value)) out.push(t('{name}: не понял число.', { name: t('Диаметр обода, дюймы') }));
+  return out;
 }
 
 function slug(s) { return s.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '-').replace(/^-|-$/g, ''); }
@@ -179,54 +214,66 @@ function draft() {
   const g = id => $(id, root).value.trim();
   const make = g('#cMake'), model = g('#cModel');
   const from = parseInt(g('#cFrom'), 10) || 0;
-  const ss = state.session || {};
-  const baseId = ss.vehicle && ss.vehicle.source_kind === 'catalog' ? ss.vehicle.id : [slug(make), slug(model), from || ''].filter(Boolean).join('-');
-  const id = ss.vehicle && ss.vehicle.local ? ss.vehicle.id : 'my-' + (baseId || 'car');
+  const baseId = subject && subject.source_kind === 'catalog' ? subject.id : [slug(make), slug(model), from || ''].filter(Boolean).join('-');
+  const id = subject && subject.local ? subject.id : 'my-' + (baseId || 'car');
+
+  const base = own && own.id === id ? structuredClone(own) : {};
 
   const axle = ax => {
-    const out = { adjustable: {} };
+    const was = base[ax] || {};
+    const out = { ...was, adjustable: { ...(was.adjustable || {}) } };
     for (const a of AX()) {
       if (!a.axles.includes(ax)) continue;
-      const lo = parseAngle($(`[data-ax="${ax}"][data-k="${a.k}"][data-b="min"]`, root).value);
-      const hi = parseAngle($(`[data-ax="${ax}"][data-k="${a.k}"][data-b="max"]`, root).value);
-      if (lo === null || hi === null || Number.isNaN(lo) || Number.isNaN(hi)) continue;
-      out[a.k] = { min: lo, nominal: (lo + hi) / 2, max: hi };
+      const lo = $(`[data-ax="${ax}"][data-k="${a.k}"][data-b="min"]`, root), hi = $(`[data-ax="${ax}"][data-k="${a.k}"][data-b="max"]`, root);
+      if (was[a.k] && lo.value.trim() && !touched(lo) && !touched(hi)) continue; // как было, вместе с номиналом
+      delete out[a.k];
+      if (a.k === 'total_toe') delete out.individual_toe;
+      const min = parseAngle(lo.value), max = parseAngle(hi.value);
+      if (Number.isFinite(min) && Number.isFinite(max)) out[a.k] = { min, nominal: (min + max) / 2, max };
     }
     for (const k of ['camber', 'caster', 'toe']) {
       const c = $(`[data-adj="${ax}-${k}"]`, root);
       if (c) out.adjustable[k] = c.checked;
     }
-    const m = $(`[data-method="${ax}"]`, root).value.trim();
-    if (m) {
-      if (out.adjustable.toe) out.adjustable.toe_method = m;
-      if (out.adjustable.camber) out.adjustable.camber_method = m;
-      if (out.adjustable.caster) out.adjustable.caster_method = m;
+    const field = $(`[data-method="${ax}"]`, root), m = field.value.trim();
+    for (const k of ['toe', 'camber', 'caster']) {
+      if (!out.adjustable[k] || (!m && touched(field))) delete out.adjustable[k + '_method'];
+      else if (m && (touched(field) || !out.adjustable[k + '_method'])) out.adjustable[k + '_method'] = m;
     }
     return out;
   };
   const spec = {
+    ...base,
     id, make, model, trim: g('#cTrim'), notes: g('#cNotes'),
     year_from: from, year_to: parseInt(g('#cTo'), 10) || 0,
     class: g('#cClass'), front_suspension: g('#cFront'), rear_suspension: g('#cRear'),
-    rim_diameter_in: parseNum(g('#cRim')) || 0,
+    rim_diameter_in: parseRim(g('#cRim')).rim,
     front: axle('front'), rear: axle('rear'),
-    conditions: { ...(ownConditions()), load: g('#cLoad'), pressure: g('#cPress'), settle: g('#cSettle') },
-    source: { kind: g('#cKind'), reference: g('#cRef'), contributor: g('#cWho'), added: new Date().toISOString().slice(0, 10) },
+    conditions: { ...(base.conditions || {}), load: g('#cLoad'), pressure: g('#cPress'), settle: g('#cSettle') },
+    source: { added: new Date().toISOString().slice(0, 10), ...(base.source || {}), kind: g('#cKind'), reference: g('#cRef'), contributor: g('#cWho') },
   };
   for (const ax of ['front', 'rear']) {
     const lo = parseNum($(`[data-mm="${ax}"][data-b="min"]`, root).value);
     const hi = parseNum($(`[data-mm="${ax}"][data-b="max"]`, root).value);
+    delete spec[ax + '_total_toe_mm'];
     if (Number.isFinite(lo) && Number.isFinite(hi)) spec[ax + '_total_toe_mm'] = { min: lo, max: hi };
   }
-  const xc = parseAngle(g('#cXCam')), xk = parseAngle(g('#cXCas')), th = parseAngle(g('#cThr'));
-  if (Number.isFinite(xc)) spec.front.max_cross_camber = xc;
-  if (Number.isFinite(xk)) spec.front.max_cross_caster = xk;
-  if (Number.isFinite(th)) spec.max_thrust_angle = th;
+  const limit = (el, was) => (was !== undefined && was !== null && !touched(el) ? was : parseAngle(el.value));
+  const put = (obj, k, v) => { if (Number.isFinite(v)) obj[k] = v; else delete obj[k]; };
+  put(spec.front, 'max_cross_camber', limit($('#cXCam', root), (base.front || {}).max_cross_camber));
+  put(spec.front, 'max_cross_caster', limit($('#cXCas', root), (base.front || {}).max_cross_caster));
+  put(spec, 'max_thrust_angle', limit($('#cThr', root), base.max_thrust_angle));
   return spec;
 }
 
 async function check(andSave) {
   const out = $('#cOut', root);
+  const wrong = problems();
+  if (wrong.length) {
+    out.innerHTML = `<div class="danger-box"><b>${t('Сначала исправьте:')}</b><ul class="plain">${wrong.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>`;
+    out.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
   const spec = draft();
   out.innerHTML = `<span class="spin"></span> ${t('Проверяю…')}`;
   let d;
@@ -247,10 +294,11 @@ async function check(andSave) {
   if (andSave && d.ok) {
     try {
       await api('/api/specs/save', { method: 'POST', body: spec });
+      dirty = false;
       await updateSession({ spec_id: spec.id });
       toast(t('Сохранено у вас. Эта запись теперь находится поиском первой.'));
       out.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:10px">${t('Хотите помочь всем владельцам этой модели? Скачайте файл и пришлите его в проект (github.com/AristarhUcolov/wheel-alignment → Issues), указав, откуда цифры.')}</div>`);
-      setTimeout(() => go('vehicle'), 1200);
+      setTimeout(() => { if (state.screen === 'contrib') go('vehicle'); }, 1200); // ушли сами — не возвращать
     } catch (e) { toast(e.message, true); }
   }
 }

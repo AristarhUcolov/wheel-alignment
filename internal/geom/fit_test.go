@@ -206,3 +206,29 @@ func TestFitConeAxis(t *testing.T) {
 		t.Error("a 0.1° sweep should be refused, not answered")
 	}
 }
+
+// TestAveragePoses: errors that point every way cancel out, and a pose averaged
+// with itself is that pose — also when it is a turn of nearly half a circle,
+// where averaging angles instead of rotations would go wrong.
+func TestAveragePoses(t *testing.T) {
+	for _, turn := range []float64{0.3, math.Pi - 0.001} {
+		truth := geom.Pose{R: geom.Rodrigues(geom.V(1, 2, -3).Unit(), turn), T: geom.V(3600, -20, 5)}
+		var ps []geom.Pose
+		for _, ax := range []geom.Vec3{geom.V(1, 0, 0), geom.V(0, 1, 0), geom.V(0, 0, 1)} {
+			for _, sign := range []float64{-1, 1} {
+				ps = append(ps, geom.Pose{
+					R: geom.Rodrigues(ax, sign*geom.Rad(0.5)).Mul(truth.R),
+					T: truth.T.Add(ax.Scale(sign * 7)),
+				})
+			}
+		}
+		for name, got := range map[string]geom.Pose{"six": geom.AveragePoses(ps), "one": geom.AveragePoses([]geom.Pose{truth})} {
+			if _, ang := geom.AxisAngle(got.R.Mul(truth.R.T())); geom.Deg(ang) > 1e-4 {
+				t.Errorf("turn %.3f, %s: the average is %.5f° off", turn, name, geom.Deg(ang))
+			}
+			if d := got.T.Sub(truth.T).Len(); d > 1e-9 {
+				t.Errorf("turn %.3f, %s: the average is %.6f mm off", turn, name, d)
+			}
+		}
+	}
+}

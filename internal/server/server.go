@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
 	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
@@ -63,7 +64,10 @@ type Server struct {
 	ui           uiPrefs
 	version      string
 	dataPath     string
+	show         func() (open, opening bool)
+	browser      atomic.Pointer[browserMode]
 
+	ctx  context.Context // ends when the server is closed
 	stop context.CancelFunc
 }
 
@@ -78,17 +82,22 @@ func New(db *specs.DB) (*Server, error) {
 	s := &Server{
 		db: db, mux: http.NewServeMux(),
 		hub: hub, sim: live.NewSimulator(hub),
-		// 15" is a neutral default until a vehicle is chosen; every
-		// millimetre figure on screen is labelled with the rim it assumes.
-		sess:    &session{rimIn: 15},
+		sess:    &session{},
 		optLive: newLiveOptical(),
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.stop = cancel
-	go hub.Run(ctx)
+	s.ctx, s.stop = context.WithCancel(context.Background())
+	go hub.Run(s.ctx)
 	s.sess.mu.Lock()
+	s.sess.blank()
 	s.applySessionLocked()
 	s.sess.mu.Unlock()
+	// A finished reading goes into the job file at once: the phone that took
+	// it is on its way to the next wheel and will not send it again.
+	hub.OnKept(func() {
+		s.sess.mu.Lock()
+		defer s.sess.mu.Unlock()
+		s.saveJobLocked()
+	})
 
 	s.mux.Handle("GET /", noCache(http.FileServerFS(sub)))
 	s.mux.HandleFunc("GET /api/health", s.health)
@@ -115,11 +124,18 @@ func New(db *specs.DB) (*Server, error) {
 	s.mux.HandleFunc("GET /api/live/stream", s.liveStream)
 	s.mux.HandleFunc("GET /api/live/frame", s.liveFrame)
 	s.mux.HandleFunc("POST /api/live/manual", s.liveManual)
+	s.mux.HandleFunc("POST /api/live/axle", s.liveAxle)
+	s.mux.HandleFunc("POST /api/live/printout", s.livePrintout)
 	s.mux.HandleFunc("POST /api/live/sample", s.liveSample)
 	s.mux.HandleFunc("POST /api/live/clear", s.liveClear)
 	s.mux.HandleFunc("POST /api/live/snapshot", s.liveSnapshot)
 	s.mux.HandleFunc("POST /api/job", s.setJob)
 	s.mux.HandleFunc("POST /api/job/new", s.newJob)
+	s.mux.HandleFunc("GET /api/jobs", s.listJobs)
+	s.mux.HandleFunc("POST /api/jobs/open", s.openJob)
+	s.mux.HandleFunc("DELETE /api/jobs/{id}", s.deleteJob)
+	s.mux.HandleFunc("POST /api/show", s.showWindow)
+	s.mux.HandleFunc("POST /api/quit", s.quitProgram)
 	s.mux.HandleFunc("POST /api/sim", s.simControl)
 	s.mux.HandleFunc("GET /api/report", s.report)
 	s.mux.HandleFunc("GET /api/phone", s.phoneInfo)
@@ -130,13 +146,62 @@ func New(db *specs.DB) (*Server, error) {
 	s.mux.HandleFunc("GET /api/settings", s.getSettings)
 	s.mux.HandleFunc("POST /api/settings", s.setSettings)
 	s.mux.HandleFunc("GET /api/about", s.about)
+	s.mux.HandleFunc("POST /api/data-folder", s.showData)
 	return s, nil
 }
 
-// Close stops the simulator and the live hub.
+// Close stops the simulator and the live hub, ends the live streams, and writes
+// down the readings the sensors have on the car at that moment.
 func (s *Server) Close() {
 	s.sim.Stop()
+	s.sess.mu.Lock()
+	s.saveJobLocked()
+	s.sess.mu.Unlock()
 	s.stop()
+}
+
+// SetShow tells the server how to bring the program's window to the front; f
+// reports whether it is open, and if not, whether it is about to be.
+func (s *Server) SetShow(f func() (open, opening bool)) { s.show = f }
+
+// showWindow is asked by a second copy of the program, started while this one
+// runs: two of them on one job file would each undo what the other saves. The
+// answer says whether there is a window, or it is still being opened, or the
+// browser has to be.
+func (s *Server) showWindow(w http.ResponseWriter, r *http.Request) {
+	open, opening := false, false
+	if s.show != nil {
+		open, opening = s.show()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"window": open, "opening": opening})
+}
+
+// browserMode is the program without a window of its own: its interface is a
+// page in the person's browser.
+type browserMode struct {
+	quit   func()
+	engine string
+}
+
+// SetBrowser tells the server that there is no window, how to end the program
+// then, and what is wrong with the engine a window needs: "missing", "failed"
+// or, when the browser was the person's own choice, nothing. Closing the
+// browser's tab leaves the program at work, phones and all, and one started
+// from an icon has no console to press Ctrl+C in.
+func (s *Server) SetBrowser(quit func(), engine string) {
+	s.browser.Store(&browserMode{quit: quit, engine: engine})
+}
+
+// quitProgram ends the program from its page in the browser. A window of its
+// own is closed the usual way.
+func (s *Server) quitProgram(w http.ResponseWriter, r *http.Request) {
+	m := s.browser.Load()
+	if m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	go m.quit()
 }
 
 // Hub exposes the live hub, so other input paths (the phone link) can feed it.
@@ -379,8 +444,7 @@ func (s *Server) measureManual(w http.ResponseWriter, r *http.Request) {
 	}
 	rimMM := align.Inches(req.RimDiameterIn)
 	if rimMM <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New(
-			i18n.T("не указан диаметр обода: без него схождение в миллиметрах невозможно перевести в угол")))
+		writeErr(w, http.StatusBadRequest, errNoRim)
 		return
 	}
 

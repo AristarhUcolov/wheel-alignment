@@ -3,6 +3,7 @@ package phone
 import (
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
@@ -32,6 +33,10 @@ const (
 	StepCheckFlatDown  Step = "check_flat_down"
 	StepCheckMountUp   Step = "check_mount_up"
 	StepCheckMountDown Step = "check_mount_down"
+
+	// The walk round the car: one phone put on every wheel in turn, each
+	// reading taken by itself as soon as the phone is still.
+	StepTour Step = "tour"
 )
 
 // checkLimit is how far, in degrees, a calibration may have drifted before the
@@ -56,19 +61,52 @@ func (c Check) OK() bool {
 }
 
 // Timing and thresholds of the hold-still detector. The phone must be still
-// for the step's hold time before a reading is taken, and the reading is the
-// mean over that time — around a hundred raw accelerometer samples, which is
+// for the step's hold time before a reading is taken, and the reading is
+// averaged over that time — around a hundred raw accelerometer samples, which is
 // what brings a phone's noise down to hundredths of a degree. Calibration is
-// done once and everything after rests on it, so it is averaged twice as long.
+// done once and everything after rests on it, so it is averaged twice as long;
+// so is the start of the caster sweep, where the gyroscope's own offset is
+// measured, a tenth of a degree a second of which is two degrees of steering by
+// the end.
 const (
 	holdTime     = 1500 * time.Millisecond
 	calHoldTime  = 3000 * time.Millisecond
 	stillAccel   = 0.06 // m/s², standard deviation of each axis
 	stillRate    = 1.5  // deg/s, mean rotation about the vertical
+	settledRate  = 0.2  // deg/s, between the halves of the hold: see turning
+	turnRate     = 3.0  // deg/s: a phone turning faster is being moved, or its wheel steered
+	maxFlatTilt  = 1.5  // m/s² of gravity across a phone lying on a table: 9°
 	minTurn      = 15.0 // degrees of steer before a caster reading is taken
 	maxTurn      = 32.0
 	maxRunoutDeg = 1.0
+
+	// After the sweep the wheels are straight again when the gyroscope says so
+	// — or when they are left alone for the longer time somewhere near it: by
+	// then it may have drifted by a degree or two, on some phones by more, and
+	// only the person can see where straight is.
+	backExact = 2.0 // degrees of steer
+	backNear  = 6.0
+
+	// On the walk round the car a reading is taken without anybody pressing
+	// anything, so it must not be taken from a phone in a hand. A road wheel
+	// does not stand at more than tourMaxCamber, and nobody gets the phone from
+	// one wheel onto the next in less than tourMinWalk.
+	tourMaxCamber = 8.0
+	tourMinWalk   = 4 * time.Second
 )
+
+// tourOrder is the way round the car, starting from the front left wheel.
+var tourOrder = []align.Position{align.FL, align.FR, align.RR, align.RL}
+
+// tourReading is one wheel's camber taken on the walk round the car. Lap2 says
+// it is the mean of two laps half a wheel turn apart, and Runout what the rim
+// was out by.
+type tourReading struct {
+	Wheel  align.Position
+	Camber float64
+	Lap2   bool
+	Runout float64
+}
 
 type timed struct {
 	t time.Time
@@ -88,6 +126,18 @@ type Device struct {
 	Err      string
 	Progress float64
 	LastSeen time.Time
+
+	// coarse says the browser rounds the accelerometer. What the phone measures
+	// is then off by up to half a degree, and is marked so wherever it goes.
+	coarse bool
+
+	// run is the page the batches come from — one opening of it — and seq the
+	// number of the last one taken: see fresh.
+	run string
+	seq int
+	// page and asked are the same for whole requests: see overtaken.
+	page  string
+	asked int
 
 	win []timed
 
@@ -116,14 +166,14 @@ type Device struct {
 	tOut    float64
 	hasGyro bool
 
-	// flipTurn adds up how far the gyroscope says the phone turned while it
-	// was being turned over during the flat calibration, in the page's raw
-	// units: see gyroScaleFrom.
-	flipTurn float64
-
 	// check is the last accuracy check; checkC is its upright reading.
 	check  *Check
 	checkC float64
+
+	// refused is why the last command could not be carried out, and refusedAt
+	// when: it stays on the phone long enough to be read.
+	refused   string
+	refusedAt time.Time
 
 	// Warn is a remark the phone shows without stopping: a caster that came
 	// out negative, for one.
@@ -134,6 +184,29 @@ type Device struct {
 	// sweepDone is set when a caster sweep has produced a result to publish.
 	sweepDone *measure.SweepSolution
 	sweepWarn []string
+
+	// kept: this wheel's reading has been put down for good, and what the
+	// phone sends while it is being carried away is not a measurement of it.
+	kept bool
+
+	// The walk round the car: the wheels to visit, those done on this lap, the
+	// first lap's readings (the second lap's are averaged with them), and the
+	// readings ready to be published. tourEnd says a lap has just been
+	// finished, tourTime when the last wheel was read, tourNote what it gave:
+	// told anew each time, in the language of the moment.
+	tour     []align.Position
+	tourDone map[align.Position]bool
+	tourLap  int
+	tourTime time.Time
+	tourEnd  bool
+	tourSolo bool // the second lap had wheels with no first reading to average
+	lap1     map[align.Position]float64
+	tourOut  []tourReading
+	tourNote func() string
+
+	// runouts is what the second lap found each rim to be out by, for the
+	// wheels standing as they stood on that lap.
+	runouts map[align.Position]float64
 }
 
 func newDevice(id string, cal Calibration) *Device {
@@ -149,7 +222,23 @@ func (d *Device) Start(cmd string) error {
 	d.win = d.win[:0]
 	d.Progress = 0
 	d.moved = false
+	d.tourEnd = false
 	switch cmd {
+	case "tour", "tour_again":
+		if !d.Cal.Ready() {
+			return i18n.Err("сначала откалибруйте телефон")
+		}
+		lap := 1
+		if cmd == "tour_again" && len(d.lap1) > 0 {
+			lap = 2
+		}
+		d.startLap(lap)
+	case "resume":
+		// From here on the wheel is being worked on: what it read on the
+		// first lap is no longer half of anything.
+		delete(d.lap1, d.Wheel)
+		d.Step, d.kept = StepLive, false
+		d.live = d.live[:0]
 	case "flat":
 		d.Step = StepFlatUp
 	case "check":
@@ -168,7 +257,7 @@ func (d *Device) Start(cmd string) error {
 		if !d.Cal.Ready() {
 			return i18n.Err("сначала откалибруйте телефон")
 		}
-		d.Step = StepRunout1
+		d.Step, d.kept = StepRunout1, false
 	case "caster":
 		if !d.Cal.Ready() {
 			return i18n.Err("сначала откалибруйте телефон")
@@ -181,10 +270,16 @@ func (d *Device) Start(cmd string) error {
 		}
 		d.Step = StepCasterZero
 		d.hasBias = false
+		// Versions before 2.5 did not measure the sensor's error along the
+		// screen, and caster depends on it.
+		if d.Cal.GainXY == 0 {
+			d.Warn = i18n.T("Калибровка крепления сделана прежней версией программы. Повторите её, и кастер станет точнее: «Подготовка телефона», шаг 2.")
+		}
 	case "cancel":
 		d.Step = StepLive
 	case "reset_runout":
 		d.hasRunout, d.runout = false, 0
+		delete(d.runouts, d.Wheel)
 		d.Step = StepLive
 	default:
 		return errors.New(i18n.F("неизвестная команда %q", cmd))
@@ -196,14 +291,114 @@ func (d *Device) Start(cmd string) error {
 // SetWheel assigns the phone to a wheel. Runout compensation belongs to a
 // wheel, so it is dropped.
 func (d *Device) SetWheel(p align.Position) {
-	d.Wheel, d.HasWheel = p, true
-	d.hasRunout, d.runout = false, 0
-	d.live = d.live[:0]
-	d.Caster, d.SAI = nil, nil
+	d.moveTo(p)
+	d.kept, d.tourEnd, d.tourNote = false, false, nil
 	if d.Step != StepFlatUp && d.Step != StepFlatDown {
 		d.Step = StepLive
 	}
 	d.setPrompt()
+}
+
+// moveTo puts the phone on another wheel without touching the procedure.
+func (d *Device) moveTo(p align.Position) {
+	if d.HasWheel && d.Wheel == p {
+		return
+	}
+	d.Wheel, d.HasWheel = p, true
+	d.runout, d.hasRunout = d.runouts[p]
+	d.live = d.live[:0]
+	d.Caster, d.SAI = nil, nil
+}
+
+// planTour sets which wheels the walk round the car visits: those the job is
+// about, from the front left one round.
+func (d *Device) planTour(wanted func(align.Position) bool) {
+	d.tour = d.tour[:0]
+	for _, p := range tourOrder {
+		if wanted == nil || wanted(p) {
+			d.tour = append(d.tour, p)
+		}
+	}
+}
+
+func (d *Device) startLap(lap int) {
+	if len(d.tour) == 0 {
+		d.planTour(nil)
+	}
+	d.tourLap, d.tourDone, d.tourNote, d.tourSolo = lap, map[align.Position]bool{}, nil, false
+	d.tourTime = time.Time{}
+	if lap == 1 {
+		d.lap1, d.runouts = map[align.Position]float64{}, map[align.Position]float64{}
+	}
+	d.kept = false
+	d.moveTo(d.tour[0])
+	d.Step = StepTour
+	d.restart()
+}
+
+// tourTo sends the walk to a wheel of the person's choice: to take a reading
+// again that went wrong, or to go round in another order. It works during a
+// lap and right after it.
+func (d *Device) tourTo(p align.Position) {
+	if d.Step != StepTour && !d.tourEnd || !slices.Contains(d.tour, p) {
+		return
+	}
+	delete(d.tourDone, p)
+	d.Err, d.Warn, d.tourNote = "", "", nil
+	d.tourTime = time.Time{} // the phone may be on this wheel already
+	d.kept, d.tourEnd = false, false
+	d.moveTo(p)
+	d.Step = StepTour
+	d.restart()
+	d.setPrompt()
+}
+
+// nextOnTour is the wheel to go to from the one just read: the next one round
+// the car that this lap has not been to yet.
+func (d *Device) nextOnTour() (align.Position, bool) {
+	at := slices.Index(d.tour, d.Wheel)
+	for i := 1; i <= len(d.tour); i++ {
+		if p := d.tour[(at+i)%len(d.tour)]; !d.tourDone[p] {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// tourRead takes one wheel's reading on the walk round the car, and sends the
+// phone on to the next wheel. After the last one the phone goes back to live
+// readings, but quietly: it is still on the last wheel, and what is on record
+// for it — perhaps the mean of two laps — is better than a running value.
+func (d *Device) tourRead(c float64) {
+	p := d.Wheel
+	r := tourReading{Wheel: p, Camber: c}
+	if first, ok := d.lap1[p]; d.tourLap == 2 && ok {
+		r.Camber, r.Runout, r.Lap2 = (first+c)/2, (first-c)/2, true
+		d.runouts[p] = r.Runout
+		d.runout, d.hasRunout = r.Runout, true // for the reading that goes on from here
+	} else if d.tourLap == 1 {
+		d.lap1[p] = c
+	} else {
+		d.tourSolo = true
+	}
+	d.tourOut = append(d.tourOut, r)
+	d.tourDone[p] = true
+	d.tourTime = d.LastSeen
+	d.tourNote = func() string {
+		return i18n.F("Записано: %s, развал %s.", p.Label(), align.Deg(r.Camber).FormatDegMin())
+	}
+	d.Warn = ""
+	if math.Abs(r.Runout) > maxRunoutDeg {
+		d.Warn = i18n.F("%s: биение диска %.1f° — диск погнут или на нём грязь; замеры этого колеса ненадёжны.", p.Label(), math.Abs(r.Runout))
+	}
+	next, more := d.nextOnTour()
+	if !more {
+		d.Step, d.kept, d.tourEnd = StepLive, true, true
+		d.restart()
+		return
+	}
+	d.moveTo(next)
+	d.restart()
 }
 
 // newCar forgets what belongs to the previous car's wheel: rim runout and
@@ -212,12 +407,68 @@ func (d *Device) newCar() {
 	d.hasRunout, d.runout = false, 0
 	d.Caster, d.SAI, d.sweepDone = nil, nil, nil
 	d.live = d.live[:0]
+	d.kept, d.tourEnd, d.tourNote = false, false, nil
+	d.tour, d.tourDone, d.tourLap, d.tourOut, d.lap1, d.runouts = nil, nil, 0, nil, nil, nil
 	switch d.Step {
-	case StepRunout1, StepRunout2, StepCasterZero, StepCasterOut, StepCasterIn, StepCasterBack:
+	case StepRunout1, StepRunout2, StepCasterZero, StepCasterOut, StepCasterIn, StepCasterBack, StepTour:
 		d.Step = StepLive
 		d.restart()
 	}
 	d.setPrompt()
+}
+
+// fresh reports whether a batch is a new one. A page sends again what did not
+// get through, so the same batch may come twice; and what is missing between two
+// of them is rotation nobody will ever know of.
+func (d *Device) fresh(run string, s Sample) bool {
+	if s.I <= 0 {
+		return true
+	}
+	missed := s.Lost
+	if run != d.run {
+		missed = missed || d.run != "" // the page has been opened anew
+		d.run, d.seq = run, s.I-1
+	}
+	if s.I <= d.seq {
+		return false
+	}
+	missed = missed || s.I > d.seq+1
+	d.seq = s.I
+	if missed {
+		d.lostTurn()
+	}
+	return true
+}
+
+// overtaken reports whether a request comes later than one the page sent after
+// it. A page does not wait long for an answer and asks again; the first request,
+// stuck somewhere on the way, may still arrive when the connection is back. It
+// says nothing the later one did not say, and what it says of the wheel or of a
+// procedure is no longer so.
+func (d *Device) overtaken(page string, n int) bool {
+	if page == "" || n <= 0 {
+		return false
+	}
+	if page == d.page && n <= d.asked {
+		return true
+	}
+	d.page, d.asked = page, n
+	return false
+}
+
+// lostTurn gives up a caster sweep that the gyroscope was not followed through:
+// the angle steered is unknown, and with it the caster would come out wrong with
+// nothing to show for it.
+func (d *Device) lostTurn() {
+	switch d.Step {
+	case StepCasterOut, StepCasterIn:
+		d.Err = i18n.T("Связь с телефоном прервалась, пока поворачивали руль: угол поворота потерян. Начните замер кастера заново.")
+	case StepCasterBack:
+	default:
+		return
+	}
+	d.Step = StepLive
+	d.restart()
 }
 
 // Feed processes one batch received at time t. It returns true when the
@@ -234,10 +485,6 @@ func (d *Device) Feed(s Sample, t time.Time) (calChanged bool) {
 	if d.Step == StepCasterOut || d.Step == StepCasterIn || d.Step == StepCasterBack {
 		d.yaw += d.steerRate(s) * s.DT
 	}
-	// Turning the phone over shows how the browser counts its gyroscope.
-	if s.HasGyro && (d.Step == StepFlatDown || d.Step == StepCheckFlatDown) {
-		d.flipTurn += math.Sqrt(s.GX*s.GX+s.GY*s.GY+s.GZ*s.GZ) * s.DT
-	}
 
 	d.win = append(d.win, timed{t, s})
 	cut := 0
@@ -245,15 +492,25 @@ func (d *Device) Feed(s Sample, t time.Time) (calChanged bool) {
 		cut++
 	}
 	d.win = d.win[cut:]
+	// What was felt while the phone was turning is no part of the reading that
+	// follows. Left in the window, the end of every turn would pull the caster
+	// the same way, however many sweeps were averaged.
+	if d.rotating(s) {
+		d.win = d.win[:0]
+	}
 	need := d.holdFor()
-	mean, still, span := d.stats(need)
+	win := d.latest(need)
+	still, span := d.still(win)
 	d.stable = still && span >= need*9/10
 	if !still {
 		d.moved = true
+		if d.Step == StepTour {
+			d.Err = "" // it was about where the phone lay, and it is moving on
+		}
 	}
 	d.Progress = 0
-	if still {
-		d.Progress = math.Min(1, float64(span)/float64(need*9/10))
+	if m, rest := d.atRest(need); d.inPlace(m) {
+		d.Progress = math.Min(1, float64(rest)/float64(need*9/10))
 	}
 
 	d.camber, d.camberOK = 0, false
@@ -269,7 +526,7 @@ func (d *Device) Feed(s Sample, t time.Time) (calChanged bool) {
 	}
 
 	if d.stable {
-		calChanged = d.onStill(mean)
+		calChanged = d.onStill(d.reading(win))
 	}
 	d.setPrompt()
 	return calChanged
@@ -286,6 +543,9 @@ const (
 	liveMoving = 3
 )
 
+// What it takes the average of are the batches since the phone came to rest,
+// and the first of them may still have some of the movement in it: middle keeps
+// that out.
 func (d *Device) liveCamber(c float64, still bool) float64 {
 	if !still {
 		if len(d.live) > liveMoving {
@@ -296,6 +556,9 @@ func (d *Device) liveCamber(c float64, still bool) float64 {
 	if len(d.live) > liveStill {
 		d.live = append(d.live[:0], d.live[len(d.live)-liveStill:]...)
 	}
+	if still {
+		return middle(slices.Clone(d.live))
+	}
 	sum := 0.0
 	for _, v := range d.live {
 		sum += v
@@ -303,12 +566,31 @@ func (d *Device) liveCamber(c float64, still bool) float64 {
 	return sum / float64(len(d.live))
 }
 
+// middle is the mean of the middle half of the values: the largest quarter and
+// the smallest are set aside. For steady noise it is as good as the plain mean;
+// but one batch out of fifteen with the end of a movement in it — which is not
+// enough to call the phone moving — shifts a plain mean by a tenth of a degree
+// of camber, and this one not at all. It sorts v.
+func middle(v []float64) float64 {
+	slices.Sort(v)
+	k := (len(v) + 1) / 4
+	sum := 0.0
+	for _, x := range v[k : len(v)-k] {
+		sum += x
+	}
+	return sum / float64(len(v)-2*k)
+}
+
 // holdFor is how long the current step needs the phone still.
 func (d *Device) holdFor() time.Duration {
 	switch d.Step {
 	case StepFlatUp, StepFlatDown, StepMountUp, StepMountDown,
-		StepCheckFlatUp, StepCheckFlatDown, StepCheckMountUp, StepCheckMountDown:
+		StepCheckFlatUp, StepCheckFlatDown, StepCheckMountUp, StepCheckMountDown, StepTour, StepCasterZero:
 		return calHoldTime
+	case StepCasterBack:
+		if math.Abs(d.yaw) >= backExact {
+			return calHoldTime
+		}
 	}
 	return holdTime
 }
@@ -322,8 +604,7 @@ func (d *Device) holdFor() time.Duration {
 // 2.4% for a typical 12° — and caster would carry the same error. The vertical
 // component is used only for the sign.
 func (d *Device) steerRate(s Sample) float64 {
-	k := d.Cal.gyroScale()
-	wx, wy, wz := (s.GX-d.gbias[0])*k, (s.GY-d.gbias[1])*k, (s.GZ-d.gbias[2])*k
+	wx, wy, wz := s.GX-d.gbias[0], s.GY-d.gbias[1], s.GZ-d.gbias[2]
 	mag := math.Sqrt(wx*wx + wy*wy + wz*wz)
 	x, y, z := d.Cal.up(s)
 	if wx*x+wy*y+wz*z < 0 {
@@ -332,10 +613,20 @@ func (d *Device) steerRate(s Sample) float64 {
 	return mag
 }
 
-// stats returns the mean over the last `need` of the window, whether the
-// phone was still throughout it, and the time it covers.
-func (d *Device) stats(need time.Duration) (Sample, bool, time.Duration) {
-	var m Sample
+// rotating reports whether the phone was being turned during a batch. Until
+// the gyroscope's own offset is known, a few degrees a second may be just that.
+func (d *Device) rotating(s Sample) bool {
+	if !s.HasGyro {
+		return false
+	}
+	if d.hasBias {
+		return math.Abs(d.steerRate(s)) > turnRate
+	}
+	return math.Sqrt(s.GX*s.GX+s.GY*s.GY+s.GZ*s.GZ) > 5*stillRate
+}
+
+// latest is the part of the window that covers the last `need`.
+func (d *Device) latest(need time.Duration) []timed {
 	first := 0
 	if len(d.win) > 0 {
 		last := d.win[len(d.win)-1].t
@@ -343,34 +634,61 @@ func (d *Device) stats(need time.Duration) (Sample, bool, time.Duration) {
 			first++
 		}
 	}
-	win := d.win[first:]
+	return d.win[first:]
+}
+
+// turning reports whether the wheel is still coming to rest: the gyroscope
+// shows something else in the second half of the hold than in the first. Its
+// own offset is the same in both. The tail of a turn is not, and taken for the
+// offset it would be steering that never happened, for the whole of the sweep.
+func (d *Device) turning() bool {
+	win := d.latest(d.holdFor())
+	if !d.hasGyro || len(win) < 2 {
+		return false
+	}
+	a, b := d.reading(win[:len(win)/2]), d.reading(win[len(win)/2:])
+	x, y, z := a.GX-b.GX, a.GY-b.GY, a.GZ-b.GZ
+	return math.Sqrt(x*x+y*y+z*z) > settledRate
+}
+
+// atRest is how long the phone has now been still, up to need, and the reading
+// over that time. Whether the whole of need was still is another question: for
+// three seconds after the phone is pressed on, it was not.
+func (d *Device) atRest(need time.Duration) (m Sample, span time.Duration) {
+	from := len(d.win)
+	for i := len(d.win) - 1; i >= 0 && span < need; i-- {
+		still, t := d.still(d.win[i:])
+		if !still {
+			break
+		}
+		from, span = i, t
+	}
+	return d.reading(d.win[from:]), span
+}
+
+// still reports whether the phone was still throughout a stretch of the window,
+// and the time it covers.
+func (d *Device) still(win []timed) (bool, time.Duration) {
 	n := float64(len(win))
 	if n == 0 {
-		return m, false, 0
+		return false, 0
 	}
-	for _, w := range win {
-		m.AX += w.s.AX / n
-		m.AY += w.s.AY / n
-		m.AZ += w.s.AZ / n
-		m.GX += w.s.GX / n
-		m.GY += w.s.GY / n
-		m.GZ += w.s.GZ / n
-		m.N += w.s.N
-		m.DT += w.s.DT
+	var m, v Sample
+	for i := range win {
+		s := &win[i].s
+		m.AX, m.AY, m.AZ = m.AX+s.AX/n, m.AY+s.AY/n, m.AZ+s.AZ/n
+		m.GX, m.GY, m.GZ = m.GX+s.GX/n, m.GY+s.GY/n, m.GZ+s.GZ/n
 	}
-	m.HasGyro = d.hasGyro
-	var vx, vy, vz float64
-	for _, w := range win {
-		vx += (w.s.AX - m.AX) * (w.s.AX - m.AX) / n
-		vy += (w.s.AY - m.AY) * (w.s.AY - m.AY) / n
-		vz += (w.s.AZ - m.AZ) * (w.s.AZ - m.AZ) / n
+	for i := range win {
+		x, y, z := win[i].s.AX-m.AX, win[i].s.AY-m.AY, win[i].s.AZ-m.AZ
+		v.AX, v.AY, v.AZ = v.AX+x*x/n, v.AY+y*y/n, v.AZ+z*z/n
 	}
-	still := math.Sqrt(vx) < stillAccel && math.Sqrt(vy) < stillAccel && math.Sqrt(vz) < stillAccel
+	still := math.Sqrt(v.AX) < stillAccel && math.Sqrt(v.AY) < stillAccel && math.Sqrt(v.AZ) < stillAccel
 	if d.hasGyro {
 		// With the offset known, "still" means turning slower than
 		// stillRate; before it is known, a gyroscope's offset of a degree
 		// or two a second must not count as movement.
-		lim, rate := 5*stillRate, math.Sqrt(m.GX*m.GX+m.GY*m.GY+m.GZ*m.GZ)*d.Cal.gyroScale()
+		lim, rate := 5*stillRate, math.Sqrt(m.GX*m.GX+m.GY*m.GY+m.GZ*m.GZ)
 		if d.hasBias {
 			lim, rate = stillRate, math.Abs(d.steerRate(m))
 		}
@@ -379,7 +697,38 @@ func (d *Device) stats(need time.Duration) (Sample, bool, time.Duration) {
 		}
 	}
 	span := win[len(win)-1].t.Sub(win[0].t)
-	return m, still, span
+	// The first batch covers time of its own, about as much as passes between
+	// any two. Ten times a second that hardly matters; on slow Wi-Fi, with a
+	// batch a second, the window would otherwise stay just short of full and
+	// the step would never end.
+	if n := len(win); n >= 3 {
+		span += span / time.Duration(n-1)
+	}
+	return still, span
+}
+
+// reading is what the phone shows over a stretch of the window, axis by axis:
+// see middle.
+func (d *Device) reading(win []timed) Sample {
+	m := Sample{HasGyro: d.hasGyro}
+	if len(win) == 0 {
+		return m
+	}
+	vals := make([]float64, len(win))
+	for _, axis := range []func(*Sample) *float64{
+		func(s *Sample) *float64 { return &s.AX },
+		func(s *Sample) *float64 { return &s.AY },
+		func(s *Sample) *float64 { return &s.AZ },
+		func(s *Sample) *float64 { return &s.GX },
+		func(s *Sample) *float64 { return &s.GY },
+		func(s *Sample) *float64 { return &s.GZ },
+	} {
+		for i := range win {
+			vals[i] = *axis(&win[i].s)
+		}
+		*axis(&m) = middle(vals)
+	}
+	return m
 }
 
 // restart forgets the window, so the next reading is taken only after a fresh
@@ -391,16 +740,52 @@ func (d *Device) restart() {
 	d.Progress = 0
 }
 
+// notUpright says what is wrong with how the phone is held — once somebody has
+// picked it up. Until then it lies where the previous step left it, on the
+// table, and there is nothing to complain about.
+func (d *Device) notUpright() {
+	if d.moved {
+		d.Err = ErrNotUpright.Error()
+	}
+}
+
+// inPlace reports whether the phone is held the way the current step waits
+// for. Only then does the progress bar fill: a full bar and nothing happening
+// looks like a fault, when all the program wants is the phone turned over.
+func (d *Device) inPlace(m Sample) bool {
+	turned := math.Abs(d.yaw) >= minTurn && math.Abs(d.yaw) <= maxTurn
+	switch d.Step {
+	case StepFlatUp, StepCheckFlatUp:
+		return math.Hypot(m.AX, m.AY) <= maxFlatTilt
+	case StepFlatDown, StepCheckFlatDown:
+		return (m.AZ > 0) != (d.hold.AZ > 0)
+	case StepMountUp, StepCheckMountUp:
+		return d.Cal.stands(m) == 1
+	case StepMountDown, StepCheckMountDown:
+		return d.Cal.stands(m) == -1
+	case StepRunout2:
+		return d.moved
+	case StepTour:
+		return (d.tourTime.IsZero() || d.moved) && d.Cal.stands(m) == 1
+	case StepCasterOut:
+		return turned
+	case StepCasterIn:
+		return turned && math.Copysign(1, d.yaw) != d.outSign
+	case StepCasterBack:
+		return math.Abs(d.yaw) < backNear
+	}
+	return true
+}
+
 func (d *Device) onStill(m Sample) (calChanged bool) {
 	switch d.Step {
 	case StepFlatUp:
-		if math.Hypot(m.AX, m.AY) > 1.5 {
+		if math.Hypot(m.AX, m.AY) > maxFlatTilt {
 			d.Err = ErrNotFlat.Error()
 			return false
 		}
 		d.hold, d.Err = m, ""
 		d.Step = StepFlatDown
-		d.flipTurn = 0
 		d.restart()
 
 	case StepFlatDown:
@@ -408,17 +793,14 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 		if (m.AZ > 0) == (d.hold.AZ > 0) {
 			return false
 		}
-		sign, bias, err := SolveFlat(d.hold, m)
+		sign, bias, gain, err := SolveFlat(d.hold, m)
 		if err != nil {
 			d.Err = err.Error()
 			d.Step = StepFlatUp
 			d.restart()
 			return false
 		}
-		d.Cal.Sign, d.Cal.BiasZ, d.Cal.Flat, d.Err = sign, bias, true, ""
-		if k := gyroScaleFrom(d.flipTurn); d.hasGyro && k > 0 {
-			d.Cal.GyroScale = k
-		}
+		d.Cal.Sign, d.Cal.BiasZ, d.Cal.GainZ, d.Cal.Flat, d.Err = sign, bias, gain, true, ""
 		d.Cal.At = d.LastSeen
 		d.Step = StepMountUp
 		if d.Cal.Mounted {
@@ -428,8 +810,8 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 		return true
 
 	case StepMountUp:
-		if _, roll := d.Cal.tilt(m); math.Cos(rad(roll)) < 0.85 {
-			d.Err = ErrNotUpright.Error()
+		if d.Cal.stands(m) != 1 {
+			d.notUpright()
 			return false
 		}
 		d.hold, d.Err = m, ""
@@ -437,17 +819,17 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 		d.restart()
 
 	case StepMountDown:
-		if _, roll := d.Cal.tilt(m); math.Cos(rad(roll)) > -0.85 {
+		if d.Cal.stands(m) != -1 {
 			return false // not turned over yet
 		}
-		mount, _, err := d.Cal.SolveMount(d.hold, m)
+		cal, _, err := d.Cal.SolveMount(d.hold, m)
 		if err != nil {
 			d.Err = err.Error()
 			d.Step = StepMountUp
 			d.restart()
 			return false
 		}
-		d.Cal.Mount, d.Cal.Mounted, d.Err = mount, true, ""
+		d.Cal, d.Err = cal, ""
 		d.Cal.At = d.LastSeen
 		d.Step = StepLive
 		d.restart()
@@ -483,10 +865,28 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 		d.Step = StepLive
 		d.restart()
 
+	case StepTour:
+		// The phone has to have been taken off the previous wheel, and there
+		// has to have been time to carry it to this one: a phone at rest on a
+		// box by the way is still too.
+		if !d.tourTime.IsZero() && (!d.moved || d.LastSeen.Sub(d.tourTime) < tourMinWalk) {
+			return false
+		}
+		c, _ := d.Cal.Camber(m)
+		if d.Cal.stands(m) != 1 || math.Abs(c) > tourMaxCamber {
+			d.Err = ErrNotUpright.Error()
+			return false
+		}
+		d.Err = ""
+		d.tourRead(c)
+
 	case StepCasterZero:
 		c, ok := d.Cal.Camber(m)
 		if !ok {
 			d.Err = ErrNotUpright.Error()
+			return false
+		}
+		if d.turning() {
 			return false
 		}
 		d.c0, d.yaw, d.Err = c, 0, ""
@@ -548,7 +948,7 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 		d.restart()
 
 	case StepCasterBack:
-		if math.Abs(d.yaw) < 2 {
+		if math.Abs(d.yaw) < backNear {
 			d.Step = StepLive
 			d.restart()
 		}
@@ -557,20 +957,19 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 	// calibration: it measures how far the stored one is from what the
 	// phone shows now.
 	case StepCheckFlatUp:
-		if math.Hypot(m.AX, m.AY) > 1.5 {
+		if math.Hypot(m.AX, m.AY) > maxFlatTilt {
 			d.Err = ErrNotFlat.Error()
 			return false
 		}
 		d.hold, d.Err = m, ""
 		d.Step = StepCheckFlatDown
-		d.flipTurn = 0
 		d.restart()
 
 	case StepCheckFlatDown:
 		if (m.AZ > 0) == (d.hold.AZ > 0) {
 			return false // not turned over yet
 		}
-		sign, bias, err := SolveFlat(d.hold, m)
+		sign, bias, _, err := SolveFlat(d.hold, m)
 		if err != nil {
 			d.Err = err.Error()
 			d.Step = StepCheckFlatUp
@@ -582,52 +981,31 @@ func (d *Device) onStill(m Sample) (calChanged bool) {
 			zero = 90 // the phone reports gravity the other way round now: recalibrate
 		}
 		d.check.Zero, d.check.HasZero = zero, true
-		if k := gyroScaleFrom(d.flipTurn); d.hasGyro && k > 0 && k != d.Cal.gyroScale() {
-			d.Cal.GyroScale = k
-			calChanged = true
-		}
 		d.Err = ""
 		d.Step = StepCheckMountUp
 		d.restart()
 
 	case StepCheckMountUp:
-		c, ok := d.Cal.Camber(m)
-		if _, roll := d.Cal.tilt(m); !ok || math.Cos(rad(roll)) < 0.85 {
-			d.Err = ErrNotUpright.Error()
+		if d.Cal.stands(m) != 1 {
+			d.notUpright()
 			return false
 		}
+		c, _ := d.Cal.Camber(m)
 		d.checkC, d.Err = c, ""
 		d.Step = StepCheckMountDown
 		d.restart()
 
 	case StepCheckMountDown:
-		c, ok := d.Cal.Camber(m)
-		if _, roll := d.Cal.tilt(m); !ok || math.Cos(rad(roll)) > -0.85 {
+		if d.Cal.stands(m) != -1 {
 			return false // not turned over yet
 		}
+		c, _ := d.Cal.Camber(m)
 		d.check.Mount, d.check.HasMount = (d.checkC-c)/2, true
 		d.Err = ""
 		d.Step = StepLive
 		d.restart()
 	}
 	return calChanged
-}
-
-// gyroScaleFrom tells how the browser counts rotation from how far the
-// gyroscope says the phone turned while it was turned over, screen up to
-// screen down. That is at least 180° however it is done, and a hand rarely
-// turns it more than three times that. The specification asks for degrees a
-// second, and current browsers follow it; Chrome on Android before version 66
-// gave radians a second, which would make every steering angle 57 times too
-// small. The two are far apart, so the answer is clear: 0 when it is not.
-func gyroScaleFrom(turn float64) float64 {
-	switch {
-	case turn >= 120:
-		return 1
-	case turn >= 2.5 && turn <= 15:
-		return 180 / math.Pi
-	}
-	return 0
 }
 
 // left reports a phone on a left wheel; a phone with no wheel yet counts as
@@ -666,6 +1044,8 @@ func (d *Device) setPrompt() {
 		}
 	case StepCasterBack:
 		d.Prompt = i18n.T("Кастер измерен. Верните колёса прямо.")
+	case StepTour:
+		d.Prompt = i18n.F("%s: прижмите телефон к планке на ободе, вертикально, экраном наружу, и не двигайте — запишу сам.", d.Wheel.Label())
 	case StepCheckFlatUp:
 		d.Prompt = i18n.T("Проверка, шаг 1 из 4. Положите телефон на ровный стол ЭКРАНОМ ВВЕРХ и не трогайте.")
 	case StepCheckFlatDown:
@@ -682,6 +1062,14 @@ func (d *Device) setPrompt() {
 			d.Prompt = i18n.T("Нужна калибровка телефона (один раз, около минуты): на телефоне — «Подготовка телефона», шаг 1.")
 		case !d.Cal.Mounted:
 			d.Prompt = i18n.T("Нужна калибровка крепления (один раз для телефона и планки): на телефоне — «Подготовка телефона», шаг 2.")
+		case d.kept && d.tourEnd && d.tourLap == 1:
+			d.Prompt = i18n.T("Развал записан на всех колёсах. Чтобы убрать биение дисков, прокатите машину на пол-оборота колеса и пройдите второй круг.")
+		case d.kept && d.tourEnd && d.tourSolo:
+			d.Prompt = i18n.T("Готово: развал записан на всех колёсах.")
+		case d.kept && d.tourEnd:
+			d.Prompt = i18n.T("Готово: развал записан на всех колёсах, биение дисков убрано.")
+		case d.kept:
+			d.Prompt = i18n.T("Записано. Телефон можно снять и перенести на другое колесо.")
 		case !d.camberOK:
 			d.Prompt = i18n.T("Держите телефон вертикально, экраном наружу, прижатым к планке.")
 		case !d.stable:

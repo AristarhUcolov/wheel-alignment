@@ -58,6 +58,18 @@ type Step struct {
 // person with an unlisted car gets — still useful, since cross values, thrust
 // angle and included angle diagnose plenty on their own.
 func Compare(res align.Result, spec *Spec) Report {
+	return compare(res, spec, func(w [2]align.Position, a align.AxleResult) float64 { return rimOf(res, w, a) })
+}
+
+// CompareAt is Compare with the millimetres of toe at the given rim: the one
+// known to be on the car now, which may have been put right since the
+// measurement. 0 stands for a rim nobody has given the size of, and then there
+// are no millimetres.
+func CompareAt(res align.Result, spec *Spec, rimMM float64) Report {
+	return compare(res, spec, func([2]align.Position, align.AxleResult) float64 { return rimMM })
+}
+
+func compare(res align.Result, spec *Spec, rimFor func([2]align.Position, align.AxleResult) float64) Report {
 	r := Report{HasSpec: spec != nil}
 	if spec != nil {
 		r.SpecID = spec.ID
@@ -69,12 +81,26 @@ func Compare(res align.Result, spec *Spec) Report {
 		r.ConditionsRU = DescribeConditions(spec.Conditions)
 	}
 
-	add := func(p ParamReport) {
+	// rimMM is given for toe only: it turns the angle into the millimetres of
+	// this car's own rim. The tolerance beside it is converted at the same
+	// diameter — the manual's millimetres are for the manual's rim, and two
+	// numbers in different millimetres cannot be compared by eye.
+	add := func(key string, v align.Angle, rimMM float64) {
+		ps := Lookup(spec, key)
+		p := ParamReport{
+			Key: key, Label: ps.Label, Axle: ps.Axle, Measured: v, Spec: ps.Spec,
+			Status: align.StatusNoSpec, Adjustable: ps.Adjustable, Method: ps.Method,
+		}
+		if rimMM > 0 {
+			mm := v.ToeMM(rimMM)
+			p.MeasuredMM = &mm
+			if p.Spec != nil {
+				p.SpecMM = &MMRange{Min: p.Spec.Min.ToeMM(rimMM), Max: p.Spec.Max.ToeMM(rimMM)}
+			}
+		}
 		if p.Spec != nil {
-			p.Status = p.Spec.Grade(p.Measured)
-			p.Deviation = p.Spec.Deviation(p.Measured)
-		} else {
-			p.Status = align.StatusNoSpec
+			p.Status = p.Spec.Grade(v)
+			p.Deviation = p.Spec.Deviation(v)
 		}
 		if p.Status == align.StatusBad {
 			r.OutOfSpec++
@@ -83,109 +109,72 @@ func Compare(res align.Result, spec *Spec) Report {
 		r.Params = append(r.Params, p)
 	}
 
+	// Only what was measured is reported: an angle nobody took is not zero.
 	for _, axle := range []struct {
-		name  string
-		l, rp align.Position
-		spec  *AxleSpec
-		sum   align.AxleResult
+		wheels                         [2]align.Position
+		sum                            align.AxleResult
+		totalToe, crossCam, crossCastr string
 	}{
-		{"front", align.FL, align.FR, axleOf(spec, true), res.Front},
-		{"rear", align.RL, align.RR, axleOf(spec, false), res.Rear},
+		{[2]align.Position{align.FL, align.FR}, res.Front, KeyFrontTotalToe, KeyFrontCrossCamber, KeyFrontCrossCaster},
+		{[2]align.Position{align.RL, align.RR}, res.Rear, KeyRearTotalToe, KeyRearCrossCamber, ""},
 	} {
-		for _, p := range []align.Position{axle.l, axle.rp} {
-			w := res.Wheels[p.String()]
-			add(ParamReport{
-				Key: "camber_" + p.String(), Label: i18n.F("Развал, %s", p.Label()), Axle: axle.name,
-				Measured: w.Camber, Spec: rangeOf(axle.spec, func(a *AxleSpec) *align.Range { return a.Camber }),
-				Adjustable: adjOf(axle.spec, func(a *AxleSpec) bool { return a.Adjustable.Camber }),
-				Method:     methodOf(axle.spec, func(a *AxleSpec) string { return a.Adjustable.CamberMethod }),
-			})
+		each := func(f func(p align.Position, w align.WheelResult)) {
+			for _, p := range axle.wheels {
+				if w, ok := res.Wheels[p.String()]; ok {
+					f(p, w)
+				}
+			}
 		}
-		add(ParamReport{
-			Key: axle.name + "_cross_camber", Label: i18n.T("Разница развала (лев − прав)"), Axle: axle.name,
-			Measured: axle.sum.CrossCamber, Spec: crossRange(axle.spec, true),
+		each(func(p align.Position, w align.WheelResult) {
+			if !w.NoCamber {
+				add(KeyCamber+p.String(), w.Camber, 0)
+			}
 		})
-
-		if res.Wheels[axle.l.String()].Caster != nil {
-			for _, p := range []align.Position{axle.l, axle.rp} {
-				w := res.Wheels[p.String()]
-				if w.Caster == nil {
-					continue
-				}
-				add(ParamReport{
-					Key: "caster_" + p.String(), Label: i18n.F("Кастер, %s", p.Label()), Axle: axle.name,
-					Measured: *w.Caster, Spec: rangeOf(axle.spec, func(a *AxleSpec) *align.Range { return a.Caster }),
-					Adjustable: adjOf(axle.spec, func(a *AxleSpec) bool { return a.Adjustable.Caster }),
-					Method:     methodOf(axle.spec, func(a *AxleSpec) string { return a.Adjustable.CasterMethod }),
-				})
+		if !axle.sum.NoCrossCamber {
+			add(axle.crossCam, axle.sum.CrossCamber, 0)
+		}
+		each(func(p align.Position, w align.WheelResult) {
+			if w.Caster != nil {
+				add(KeyCaster+p.String(), *w.Caster, 0)
 			}
-			if axle.sum.CrossCaster != nil {
-				add(ParamReport{
-					Key: axle.name + "_cross_caster", Label: i18n.T("Разница кастера (лев − прав)"), Axle: axle.name,
-					Measured: *axle.sum.CrossCaster, Spec: crossRange(axle.spec, false),
-				})
+		})
+		if axle.sum.CrossCaster != nil && axle.crossCastr != "" {
+			add(axle.crossCastr, *axle.sum.CrossCaster, 0)
+		}
+		each(func(p align.Position, w align.WheelResult) {
+			if w.SAI != nil {
+				add(KeySAI+p.String(), *w.SAI, 0)
 			}
-		}
-		if res.Wheels[axle.l.String()].SAI != nil {
-			for _, p := range []align.Position{axle.l, axle.rp} {
-				w := res.Wheels[p.String()]
-				if w.SAI == nil {
-					continue
-				}
-				add(ParamReport{
-					Key: "sai_" + p.String(), Label: i18n.F("Поперечный наклон оси (SAI), %s", p.Label()), Axle: axle.name,
-					Measured: *w.SAI, Spec: rangeOf(axle.spec, func(a *AxleSpec) *align.Range { return a.SAI }),
-				})
+		})
+		rim := rimFor(axle.wheels, axle.sum)
+		each(func(p align.Position, w align.WheelResult) {
+			if !w.NoToe {
+				add(KeyToe+p.String(), w.ToeThrust, rim)
 			}
+		})
+		if !axle.sum.NoTotalToe {
+			add(axle.totalToe, axle.sum.TotalToe, rim)
 		}
-
-		rim := rimFor(spec, res, axle.l)
-		for _, p := range []align.Position{axle.l, axle.rp} {
-			w := res.Wheels[p.String()]
-			mm := w.ToeThrust.ToeMM(rim)
-			add(ParamReport{
-				Key: "toe_" + p.String(), Label: i18n.F("Схождение, %s", p.Label()), Axle: axle.name,
-				Measured: w.ToeThrust, MeasuredMM: &mm,
-				Spec:       rangeOf(axle.spec, func(a *AxleSpec) *align.Range { return a.IndividualToe }),
-				Adjustable: adjOf(axle.spec, func(a *AxleSpec) bool { return a.Adjustable.Toe }),
-				Method:     methodOf(axle.spec, func(a *AxleSpec) string { return a.Adjustable.ToeMethod }),
-			})
-		}
-		totalMM := axle.sum.TotalToe.ToeMM(rim)
-		tp := ParamReport{
-			Key: axle.name + "_total_toe", Label: i18n.T("Суммарное схождение оси"), Axle: axle.name,
-			Measured: axle.sum.TotalToe, MeasuredMM: &totalMM,
-			Spec:       rangeOf(axle.spec, func(a *AxleSpec) *align.Range { return a.TotalToe }),
-			Adjustable: adjOf(axle.spec, func(a *AxleSpec) bool { return a.Adjustable.Toe }),
-		}
-		if spec != nil {
-			if mmr := toeMMOf(spec, axle.name == "front"); mmr != nil {
-				tp.SpecMM = mmr
-			}
-		}
-		add(tp)
+	}
+	if !res.NoThrust {
+		add(KeyThrustAngle, res.ThrustAngle, 0)
 	}
 
-	var thrustSpec *align.Range
-	if spec != nil && spec.MaxThrustAngle != nil {
-		t := align.RangeMinMax(-*spec.MaxThrustAngle, *spec.MaxThrustAngle)
-		thrustSpec = &t
-	}
-	add(ParamReport{
-		Key: "thrust_angle", Label: i18n.T("Угол тяги"), Axle: "vehicle",
-		Measured: res.ThrustAngle, Spec: thrustSpec,
-		Adjustable: adjOf(axleOf(spec, false), func(a *AxleSpec) bool { return a.Adjustable.Toe }),
-		Method:     methodOf(axleOf(spec, false), func(a *AxleSpec) string { return a.Adjustable.ToeMethod }),
-	})
-
-	r.OverallStatus = align.StatusGood
+	// "In tolerance" needs a tolerance: with nothing to compare against there
+	// is no verdict, however good the figures look.
+	r.OverallStatus = align.StatusNoSpec
 	for _, p := range r.Params {
-		if p.Status == align.StatusBad {
+		switch p.Status {
+		case align.StatusBad:
 			r.OverallStatus = align.StatusBad
-			break
-		}
-		if p.Status == align.StatusMarginal {
-			r.OverallStatus = align.StatusMarginal
+		case align.StatusMarginal:
+			if r.OverallStatus != align.StatusBad {
+				r.OverallStatus = align.StatusMarginal
+			}
+		case align.StatusGood:
+			if r.OverallStatus == align.StatusNoSpec {
+				r.OverallStatus = align.StatusGood
+			}
 		}
 	}
 	r.Steps = buildProcedure(r, spec)
@@ -203,6 +192,11 @@ func buildProcedure(r Report, spec *Spec) []Step {
 		if p.Status == align.StatusBad {
 			bad[p.Key] = p
 		}
+	}
+	if r.OverallStatus == align.StatusNoSpec {
+		return []Step{{Order: 1, Title: i18n.T("Сравнивать не с чем"),
+			Detail: i18n.T("Допусков для измеренных углов нет, поэтому программа не говорит, в норме ли они. " +
+				"Выберите автомобиль или ориентир по классу на шаге «Автомобиль» либо внесите допуски из руководства.")}}
 	}
 	if len(bad) == 0 {
 		return []Step{{Order: 1, Title: i18n.T("Регулировка не требуется"),
@@ -256,6 +250,19 @@ func buildProcedure(r Report, spec *Spec) []Step {
 			"Затяните контргайки рулевых тяг и повторите замер: затяжка часто сдвигает схождение."),
 		i18n.T("Регулировка без контрольного замера — это не регулировка, а надежда."))
 
+	// Stability control and driver assistance take "straight ahead" from the
+	// steering angle and the thrust line, and both have just changed. The
+	// makers' own procedures ask for a reset or a calibration on such cars.
+	if (spec == nil || spec.YearTo == 0 || spec.YearTo >= 2000) &&
+		hasAny(bad, "toe_FL", "toe_FR", "front_total_toe", "toe_RL", "toe_RR", "rear_total_toe", "thrust_angle") {
+		step(i18n.T("Электроника"),
+			i18n.T("Если на машине есть ESP (стабилизация), после регулировки схождения обычно нужно обнулить датчик угла "+
+				"поворота руля; если есть камера или радар помощи водителю — проверьте по руководству, не требует ли завод "+
+				"их калибровки после сход-развала."),
+			i18n.T("Эти системы считают «прямо» от руля и линии тяги, а они только что изменились. "+
+				"Признак — горит лампа ESP или машина подруливает сама."))
+	}
+
 	if spec == nil || !spec.Verified() {
 		step(i18n.T("Перед выездом"),
 			i18n.T("Сверьте полученные значения с руководством по ремонту вашего автомобиля. "+
@@ -299,6 +306,10 @@ func adviceFor(p ParamReport) string {
 // DescribeConditions renders the measurement conditions as one line of text.
 func DescribeConditions(c Conditions) string {
 	var parts []string
+	if c.TyrePressure != "" {
+		// "To spec, equal left and right" by itself does not say what.
+		c.TyrePressure = i18n.F("давление в шинах %s", c.TyrePressure)
+	}
 	for _, v := range []string{c.Load, c.TyrePressure, c.FuelState, c.RideHeightNote, c.SettleProcedure, c.AdditionalChecks} {
 		if v != "" {
 			parts = append(parts, v)
@@ -372,14 +383,25 @@ func toeMMOf(s *Spec, front bool) *MMRange {
 	return s.RearTotalToeMM
 }
 
-// rimFor picks the reference diameter for millimetre toe: the specification's,
-// falling back to what the measurement itself recorded.
-func rimFor(s *Spec, res align.Result, p align.Position) float64 {
-	if s != nil && s.RimDiameterMM() > 0 {
-		return s.RimDiameterMM()
+// rimOf is the rim an axle's millimetres are for: the one the wheels were
+// measured with, or 0 when it is not known. A measurement kept by an earlier
+// version does not carry it, and neither does a toe taken across the axle, but
+// their own millimetres tell it.
+func rimOf(res align.Result, wheels [2]align.Position, axle align.AxleResult) float64 {
+	for _, p := range wheels {
+		w, ok := res.Wheels[p.String()]
+		if !ok {
+			continue
+		}
+		if w.RimDiameterMM > 0 {
+			return w.RimDiameterMM
+		}
+		if w.ToeThrust != 0 && w.ToeMM != 0 {
+			return w.ToeMM / math.Tan(w.ToeThrust.Rad())
+		}
 	}
-	if w, ok := res.Wheels[p.String()]; ok && w.ToeThrust != 0 && w.ToeMM != 0 {
-		return w.ToeMM / math.Tan(w.ToeThrust.Rad())
+	if axle.TotalToe != 0 && axle.TotalToeMM != 0 {
+		return axle.TotalToeMM / math.Tan(axle.TotalToe.Rad())
 	}
-	return align.Inches(15)
+	return 0
 }

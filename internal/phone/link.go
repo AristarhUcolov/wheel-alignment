@@ -10,10 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,12 +22,13 @@ import (
 	"time"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
+	"github.com/AristarhUcolov/wheel-alignment/internal/desktop"
 	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
 	"github.com/AristarhUcolov/wheel-alignment/internal/live"
 	"github.com/AristarhUcolov/wheel-alignment/internal/specs"
 )
 
-//go:embed web/phone.html
+//go:embed web/phone.html web/icon.png
 var pageFS embed.FS
 
 // Link serves the phone page on the local network and turns what phones send
@@ -47,8 +49,10 @@ type Link struct {
 	cam  http.Handler
 
 	// listen opens the phones' port; tests bind the loopback interface
-	// instead of every network.
+	// instead of every network. nets is where this computer is right now.
 	listen func(network, addr string) (net.Listener, error)
+	nets   func() []lanAddr
+	certs  certs
 
 	mu      sync.Mutex
 	enabled bool
@@ -57,9 +61,9 @@ type Link struct {
 	wantOn  bool   // access was on when the program last stopped
 	srv     *http.Server
 	port    int
-	ips     []net.IP
 	devices map[string]*Device
 	cals    map[string]Calibration
+	saving  sync.Mutex // one phone's calibration is written at a time
 
 	// blocked holds phones disconnected from the desktop, by id, with the name
 	// they had. A disconnected phone that keeps sending is refused, so a
@@ -71,8 +75,11 @@ type Link struct {
 // NewLink returns a switched-off link that feeds hub and keeps phone
 // calibrations in dir.
 func NewLink(hub *live.Hub, dir string) *Link {
-	l := &Link{hub: hub, dir: dir, now: time.Now, listen: net.Listen, devices: map[string]*Device{}, cals: map[string]Calibration{},
+	l := &Link{hub: hub, dir: dir, now: time.Now, listen: net.Listen, nets: lanAddrs, devices: map[string]*Device{}, cals: map[string]Calibration{},
 		blocked: map[string]string{}}
+	if dir != "" {
+		l.certs.dir = filepath.Join(dir, "tls")
+	}
 	l.loadCals()
 	l.loadState()
 	return l
@@ -111,11 +118,6 @@ func (l *Link) Enable() error {
 	if l.enabled {
 		return nil
 	}
-	ips := lanIPs()
-	cert, err := certificate(filepath.Join(l.dir, "tls"), ips)
-	if err != nil {
-		return fmt.Errorf("%s: %w", i18n.T("не удалось создать сертификат"), err)
-	}
 	// The port of last time first: the address in the code, and every
 	// phone's saved state (which lives with the address), stay the same.
 	ports := []int{}
@@ -128,6 +130,7 @@ func (l *Link) Enable() error {
 		}
 	}
 	var ln net.Listener
+	var err error
 	for _, port := range ports {
 		ln, err = l.listen("tcp", fmt.Sprintf(":%d", port))
 		if err == nil {
@@ -142,11 +145,10 @@ func (l *Link) Enable() error {
 		l.key = newToken()
 	}
 	l.token = l.key
-	l.ips = ips
 	l.srv = &http.Server{
 		Handler:           l.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{GetCertificate: l.certs.forConn, MinVersion: tls.VersionTLS12},
 		ErrorLog:          nil,
 	}
 	srv := l.srv
@@ -176,7 +178,9 @@ func (l *Link) stop(remember bool) {
 	}
 	l.mu.Unlock()
 	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		// A phone that has dropped off the network in the middle of a request
+		// would hold this up for as long as it is allowed to.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}
@@ -272,14 +276,24 @@ type DeviceInfo struct {
 	// Check is the outcome of the last accuracy check: "ok", "fail" or ""
 	// when the phone has not been checked since it connected.
 	Check string `json:"check,omitempty"`
+	// Rough says the phone's browser rounds the accelerometer.
+	Rough bool `json:"rough,omitempty"`
+}
+
+// Address is one way for a phone to reach this computer.
+type Address struct {
+	URL   string `json:"url"`
+	Net   string `json:"net"` // the connection, as the system names it
+	QRSVG string `json:"qr_svg"`
 }
 
 // Info is the link's state for the desktop interface.
 type Info struct {
-	Enabled bool         `json:"enabled"`
-	URLs    []string     `json:"urls"`
-	QRSVG   string       `json:"qr_svg,omitempty"`
-	Devices []DeviceInfo `json:"devices"`
+	Enabled bool `json:"enabled"`
+	// Addresses are the most likely first: a computer may be on several
+	// networks at once, and only the person knows which one the phone is on.
+	Addresses []Address    `json:"addresses"`
+	Devices   []DeviceInfo `json:"devices"`
 	// Blocked lists phones disconnected from the desktop, so they can be let
 	// back in.
 	Blocked []DeviceInfo `json:"blocked"`
@@ -287,22 +301,25 @@ type Info struct {
 
 // Info describes the link for the desktop interface.
 func (l *Link) Info() Info {
+	// Asked every time: the Wi-Fi may have been joined after the program was
+	// started, or changed for a phone's hotspot. Not under the lock — the
+	// system may take its time, and the phones are waiting.
+	nets := l.nets()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	inf := Info{Enabled: l.enabled, Devices: []DeviceInfo{}, Blocked: []DeviceInfo{}}
+	inf := Info{Enabled: l.enabled, Addresses: []Address{}, Devices: []DeviceInfo{}, Blocked: []DeviceInfo{}}
 	if l.enabled {
-		for _, ip := range l.ips {
-			inf.URLs = append(inf.URLs, fmt.Sprintf("https://%s:%d/p/%s", ip, l.port, l.token))
-		}
-		if len(inf.URLs) > 0 {
-			inf.QRSVG, _ = qrSVG(inf.URLs[0])
+		for _, n := range nets {
+			a := Address{URL: fmt.Sprintf("https://%s:%d/p/%s", n.IP, l.port, l.token), Net: n.Net}
+			a.QRSVG, _ = qrSVG(a.URL)
+			inf.Addresses = append(inf.Addresses, a)
 		}
 	}
 	now := l.now()
 	for _, d := range l.devices {
 		di := DeviceInfo{
 			ID: d.ID, Name: d.Name, Calibrated: d.Cal.Ready(), Prompt: d.Prompt,
-			Online: now.Sub(d.LastSeen) < 3*time.Second, AgeS: now.Sub(d.LastSeen).Seconds(),
+			Online: now.Sub(d.LastSeen) < 3*time.Second, AgeS: now.Sub(d.LastSeen).Seconds(), Rough: d.coarse,
 		}
 		if d.HasWheel {
 			di.Wheel = d.Wheel.String()
@@ -311,7 +328,8 @@ func (l *Link) Info() Info {
 			c := round2(d.camber)
 			di.Camber = &c
 		}
-		if d.check != nil && d.check.HasMount {
+		// A check passed by a rounded sensor says nothing of its accuracy.
+		if d.check != nil && d.check.HasMount && !d.coarse {
 			di.Check = "fail"
 			if d.check.OK() {
 				di.Check = "ok"
@@ -326,6 +344,10 @@ func (l *Link) Info() Info {
 	sort.Slice(inf.Blocked, func(i, j int) bool { return inf.Blocked[i].ID < inf.Blocked[j].ID })
 	return inf
 }
+
+// refusedFor is how long a phone shows why a command was refused. It asks for
+// the state ten times a second, and an answer given once would only flash.
+const refusedFor = 5 * time.Second
 
 // ── For the phone ────────────────────────────────────────────────────
 
@@ -348,6 +370,7 @@ type PhoneState struct {
 	Caster    *float64     `json:"caster,omitempty"`
 	Runout    *float64     `json:"runout,omitempty"`
 	Gyro      bool         `json:"gyro"`
+	Rough     bool         `json:"rough,omitempty"` // the browser rounds the accelerometer
 
 	// During the caster sweep: which way to turn the steering wheel now
 	// ("left" or "right"), and the window the wheel's steer angle must reach,
@@ -361,16 +384,54 @@ type PhoneState struct {
 	CheckOK bool   `json:"check_ok,omitempty"`
 	// Warn is a remark that does not stop anything.
 	Warn string `json:"warn,omitempty"`
+	// Kept says this wheel's camber has been put down: the phone may be taken
+	// off, and its readings are not listened to until it resumes. Tour is the
+	// walk round the car, while it runs and after; Wheels is what the program
+	// has for every wheel by now.
+	Kept   bool         `json:"kept,omitempty"`
+	Tour   *TourState   `json:"tour,omitempty"`
+	Wheels []WheelState `json:"wheels,omitempty"`
+
 	// Lang tells the page which language the program speaks, for its own
 	// buttons; the prompts above already come translated.
 	Lang string `json:"lang"`
 }
 
+// TourState is how far the walk round the car has got. It stays after the lap
+// so that the second one can be offered.
+type TourState struct {
+	Lap     int    `json:"lap"`
+	At      int    `json:"at"` // wheels done on this lap
+	Of      int    `json:"of"`
+	Running bool   `json:"running,omitempty"`
+	Ended   bool   `json:"ended,omitempty"`  // the lap has just been finished
+	Second  bool   `json:"second,omitempty"` // there is a first lap for a second one to be averaged with
+	Note    string `json:"note,omitempty"`   // the last wheel's reading, in words
+}
+
+// WheelState is one wheel's camber as the desktop has it.
+type WheelState struct {
+	Wheel  string       `json:"wheel"`
+	Camber *float64     `json:"camber,omitempty"`
+	Held   bool         `json:"held,omitempty"`
+	Done   bool         `json:"done,omitempty"` // read on this lap of the walk
+	Rough  bool         `json:"rough,omitempty"`
+	Status align.Status `json:"status,omitempty"`
+	InJob  bool         `json:"in_job"`
+}
+
 type phoneRequest struct {
-	Device  string   `json:"d"`
-	Name    string   `json:"name"`
-	Cmd     string   `json:"cmd"`
-	Wheel   string   `json:"wheel"`
+	Device string `json:"d"`
+	Name   string `json:"name"`
+	Cmd    string `json:"cmd"`
+	Wheel  string `json:"wheel"`
+	// Run names one opening of the page: its batches are numbered from one, and
+	// so are its requests, by N.
+	Run string `json:"run"`
+	N   int    `json:"n"`
+	// Coarse is whether the browser rounds the accelerometer, once the page
+	// can tell.
+	Coarse  *bool    `json:"coarse"`
 	Samples []Sample `json:"samples"`
 }
 
@@ -379,6 +440,7 @@ type phoneRequest struct {
 func (l *Link) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /p/{token}", l.page)
+	mux.HandleFunc("GET /p/{token}/icon.png", l.icon)
 	mux.HandleFunc("POST /p/{token}/data", l.data)
 	mux.HandleFunc("POST /p/{token}/frame", func(w http.ResponseWriter, r *http.Request) {
 		if !l.authorised(r) || l.cam == nil {
@@ -426,8 +488,20 @@ func (l *Link) page(w http.ResponseWriter, r *http.Request) {
 	// Страница переводит свои надписи сама, но язык должна знать до первого
 	// ответа, иначе на миг покажется русский текст.
 	b = bytes.Replace(b, []byte(`<html lang="ru">`), []byte(`<html lang="`+string(i18n.Current())+`">`), 1)
+	b = bytes.ReplaceAll(b, []byte(`href="icon.png"`), []byte(`href="/p/`+r.PathValue("token")+`/icon.png"`))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+}
+
+// icon is what the page looks like on the phone's home screen.
+func (l *Link) icon(w http.ResponseWriter, r *http.Request) {
+	if !l.authorised(r) {
+		http.NotFound(w, r)
+		return
+	}
+	b, _ := pageFS.ReadFile("web/icon.png")
+	w.Header().Set("Content-Type", "image/png")
 	_, _ = w.Write(b)
 }
 
@@ -471,58 +545,112 @@ func (l *Link) handle(id string, req phoneRequest) (PhoneState, error) {
 		d = newDevice(id, l.cals[id])
 		l.devices[id] = d
 	}
+	if d.overtaken(req.Run, req.N) {
+		req.Cmd, req.Wheel, req.Coarse, req.Samples = "", "", nil, nil
+	}
 	if n := strings.TrimSpace(req.Name); n != "" {
 		d.Name = truncate(n, 40)
 	} else if d.Name == "" {
 		d.Name = i18n.F("Телефон %s", strings.ToUpper(id[:min(4, len(id))]))
 	}
 
+	if req.Coarse != nil {
+		d.coarse = *req.Coarse
+	}
+
 	var cmdErr error
 	// The page sends its wheel with every request, so that a phone whose
 	// computer was restarted carries on where it was. Only a change of wheel
-	// resets what belongs to the wheel.
-	if req.Wheel != "" {
-		for _, p := range align.AllPositions {
-			if strings.EqualFold(req.Wheel, p.String()) && (!d.HasWheel || d.Wheel != p) {
-				d.SetWheel(p)
-			}
+	// resets what belongs to the wheel. On the walk round the car it is the
+	// program that says which wheel is next, unless the person points at one.
+	for _, p := range align.AllPositions {
+		if !strings.EqualFold(req.Wheel, p.String()) {
+			continue
+		}
+		if req.Cmd == "tour_to" {
+			d.tourTo(p)
+		} else if d.Step != StepTour && (!d.HasWheel || d.Wheel != p) {
+			d.SetWheel(p)
+			// A wheel already on record is shown, not measured over: a phone
+			// in a hand must not wipe a finished reading at a touch.
+			d.kept = l.onRecord(id, p)
+			d.setPrompt()
 		}
 	}
 	if req.Cmd != "" {
+		d.refused = ""
+	}
+	keep := false
+	switch req.Cmd {
+	case "", "tour_to":
+	case "keep":
+		keep = true
+	case "tour":
+		d.planTour(l.hub.Config().Scope.Has)
 		cmdErr = d.Start(req.Cmd)
+	default:
+		walking := d.Step == StepTour
+		cmdErr = d.Start(req.Cmd)
+		if req.Cmd == "cancel" && walking {
+			d.kept = d.HasWheel && l.onRecord(id, d.Wheel)
+			d.setPrompt()
+		}
 	}
 
 	now := l.now()
 	calChanged := false
 	var pushCamber []float64
+	// The last batch was finished just now, the ones before it earlier, by as
+	// much as each of them covers: over a slow network several come at once.
+	at := now
+	usable := func(s Sample) bool { return s.DT > 0 && s.DT <= 2 }
 	for _, s := range req.Samples {
-		if s.DT <= 0 || s.DT > 2 {
+		if usable(s) {
+			at = at.Add(-seconds(s.DT))
+		}
+	}
+	for _, s := range req.Samples {
+		if !usable(s) {
 			continue
 		}
-		if d.Feed(s, now) {
+		at = at.Add(seconds(s.DT))
+		if !d.fresh(req.Run, s) {
+			continue
+		}
+		t := at
+		if t.Before(d.LastSeen) {
+			t = d.LastSeen
+		}
+		if d.Feed(s, t) {
 			calChanged = true
 		}
-		if d.Step == StepLive && d.camberOK && d.HasWheel {
+		if d.Step == StepLive && d.camberOK && d.HasWheel && !d.kept {
 			pushCamber = append(pushCamber, d.camber)
 		}
 	}
 	if len(req.Samples) == 0 {
 		d.LastSeen = now
 	}
+	if cmdErr != nil {
+		d.refused, d.refusedAt = cmdErr.Error(), now
+	}
 	sweep := d.sweepDone
 	d.sweepDone = nil
+	tour := d.tourOut
+	d.tourOut = nil
 	if calChanged {
 		l.cals[id] = d.Cal
 	}
 	st := l.stateLocked(d)
-	wheel, hasWheel, name := d.Wheel, d.HasWheel, d.Name
-	sai := d.SAI
+	wheel, hasWheel, name, rough := d.Wheel, d.HasWheel, d.Name, d.coarse
+	sai, done := d.SAI, maps.Clone(d.tourDone)
 	l.mu.Unlock()
 
 	if calChanged {
 		l.saveCals()
 	}
 	src := "phone:" + id
+	taken := true // the hub took the latest reading
 	if hasWheel {
 		detail := i18n.N("развал")
 		if wheel.IsFront() {
@@ -531,7 +659,7 @@ func (l *Link) handle(id string, req phoneRequest) (PhoneState, error) {
 		l.hub.Touch(live.SourceInfo{ID: src, Kind: "phone", Name: name, Wheel: wheel.String(), Detail: detail})
 		for _, c := range pushCamber {
 			c := c
-			_ = l.hub.Push(live.Input{Wheel: wheel, Camber: &c, Source: src})
+			taken = l.hub.Push(live.Input{Wheel: wheel, Camber: &c, Source: src, Rough: rough}) == nil
 		}
 		if sweep != nil {
 			var sv *float64
@@ -539,30 +667,76 @@ func (l *Link) handle(id string, req phoneRequest) (PhoneState, error) {
 				v := *sai
 				sv = &v
 			}
-			_ = l.hub.PushSweep(live.SweepInput{Wheel: wheel, Caster: sweep.Caster.Deg(), SAI: sv, Source: src, Warnings: sweep.Warnings})
+			_ = l.hub.PushSweep(live.SweepInput{Wheel: wheel, Caster: sweep.Caster.Deg(), SAI: sv, Source: src, Warnings: sweep.Warnings, Rough: rough})
+		}
+		for _, r := range tour {
+			c := r.Camber
+			_ = l.hub.Push(live.Input{Wheel: r.Wheel, Camber: &c, Keep: true, Source: src, Rough: rough})
+		}
+		if keep {
+			_, err := l.hub.Hold(src, wheel)
+			l.mu.Lock()
+			if err != nil {
+				cmdErr = err
+				d.refused, d.refusedAt = err.Error(), now
+			} else {
+				d.kept = true
+				d.setPrompt()
+				st.Kept, st.Prompt = true, d.Prompt
+			}
+			l.mu.Unlock()
 		}
 	}
-	// What the desktop thinks of this wheel's camber, so the phone can show
-	// the number in the same colour as the big screen.
-	if hasWheel {
-		if p, ok := l.hub.Frame().Params[specs.KeyCamber+wheel.String()]; ok && p.Has {
-			st.Status, st.Spec = p.Status, p.Spec
+	// What the desktop makes of this wheel's camber: the phone shows the same
+	// number in the same colour. Its own figure is a fraction of a second ahead
+	// of the smoothed one, and at the edge of a tolerance a minute's difference
+	// would put a good number on the phone in red.
+	frame, scope := l.hub.CarFrame(), l.hub.Config().Scope
+	for _, p := range align.AllPositions {
+		ws := WheelState{Wheel: p.String(), InJob: scope.Has(p), Done: done[p]}
+		if x, ok := frame.Params[specs.KeyCamber+p.String()]; ok && x.Has {
+			v := round4(x.Value)
+			ws.Camber, ws.Held, ws.Status, ws.Rough = &v, x.Held, x.Status, x.Rough
+			if hasWheel && p == wheel {
+				st.Status, st.Spec = x.Status, x.Spec
+				if st.Camber != nil && taken && x.Source == src {
+					st.Camber = &v
+				}
+			}
 		}
+		st.Wheels = append(st.Wheels, ws)
 	}
 	return st, cmdErr
+}
+
+// onRecord reports whether this phone has a finished camber reading of a wheel
+// on the live screen.
+func (l *Link) onRecord(id string, p align.Position) bool {
+	return l.hub.OnRecord("phone:"+id, p)
 }
 
 func (l *Link) stateLocked(d *Device) PhoneState {
 	st := PhoneState{
 		Step: d.Step, Prompt: d.Prompt, Error: d.Err, Progress: round2(d.Progress),
-		Flat: d.Cal.Flat, Mounted: d.Cal.Mounted, Stable: d.stable, Gyro: d.hasGyro,
+		Flat: d.Cal.Flat, Mounted: d.Cal.Mounted, Stable: d.stable, Gyro: d.hasGyro, Rough: d.coarse,
 		Lang: string(i18n.Current()),
 	}
 	if d.HasWheel {
 		st.Wheel, st.WheelName, st.Front = d.Wheel.String(), d.Wheel.Label(), d.Wheel.IsFront()
 	}
+	st.Kept = d.kept
+	if d.tourLap > 0 {
+		running := d.Step == StepTour
+		st.Tour = &TourState{
+			Lap: d.tourLap, At: len(d.tourDone), Of: len(d.tour), Running: running, Ended: d.tourEnd,
+			Second: d.tourLap == 1 && !running && len(d.tourDone) == len(d.tour) && len(d.lap1) > 0,
+		}
+		if d.tourNote != nil {
+			st.Tour.Note = d.tourNote()
+		}
+	}
 	if d.camberOK {
-		c := round2(d.camber)
+		c := round4(d.camber)
 		st.Camber = &c
 	}
 	// The steering wheel turns the left front wheel out to the left and the
@@ -580,15 +754,18 @@ func (l *Link) stateLocked(d *Device) PhoneState {
 		st.Steer, st.SteerDir, st.SteerLo, st.SteerHi = &y, in, minTurn, maxTurn
 	case StepCasterBack:
 		y := round2(math.Abs(d.yaw))
-		st.Steer, st.SteerDir, st.SteerLo, st.SteerHi = &y, out, 0, 2
+		st.Steer, st.SteerDir, st.SteerLo, st.SteerHi = &y, out, 0, backExact
 	}
 	st.Warn = d.Warn
+	if st.Error == "" && d.refused != "" && l.now().Sub(d.refusedAt) < refusedFor {
+		st.Error = d.refused
+	}
 	if d.check != nil {
 		c := *d.check
 		st.Check, st.CheckOK = &c, c.OK()
 	}
 	if d.Caster != nil {
-		c := round2(*d.Caster)
+		c := round4(*d.Caster)
 		st.Caster = &c
 	}
 	if d.hasRunout {
@@ -615,7 +792,7 @@ func (l *Link) loadState() {
 	if l.dir == "" {
 		return
 	}
-	b, err := os.ReadFile(l.statePath())
+	b, err := desktop.ReadFile(l.statePath())
 	if err != nil {
 		return
 	}
@@ -645,11 +822,7 @@ func (l *Link) saveStateLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(l.dir, 0o755)
-	tmp := l.statePath() + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, l.statePath())
-	}
+	_ = desktop.WriteFile(l.statePath(), b, 0o600)
 }
 
 // ── Calibration storage ──────────────────────────────────────────────
@@ -657,27 +830,27 @@ func (l *Link) saveStateLocked() {
 func (l *Link) calPath() string { return filepath.Join(l.dir, "phones.json") }
 
 func (l *Link) loadCals() {
-	b, err := os.ReadFile(l.calPath())
+	b, err := desktop.ReadFile(l.calPath())
 	if err != nil {
 		return
 	}
 	var m map[string]Calibration
-	if json.Unmarshal(b, &m) == nil {
+	if json.Unmarshal(b, &m) == nil && m != nil {
 		l.cals = m
 	}
 }
 
 func (l *Link) saveCals() {
+	l.saving.Lock()
+	defer l.saving.Unlock()
 	l.mu.Lock()
 	b, err := json.MarshalIndent(l.cals, "", "  ")
 	l.mu.Unlock()
 	if err != nil || l.dir == "" {
 		return
 	}
-	_ = os.MkdirAll(l.dir, 0o755)
-	tmp := l.calPath() + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, l.calPath())
+	if err := desktop.WriteFile(l.calPath(), b, 0o644); err != nil {
+		log.Printf("калибровка телефона не сохранена: %v", err)
 	}
 }
 
@@ -704,6 +877,12 @@ func truncate(s string, n int) string {
 	}
 	return s
 }
+
+// round4 is for angles: the big screen has them to as many digits, and the two
+// must not show different minutes.
+func round4(v float64) float64 { return math.Round(v*1e4) / 1e4 }
+
+func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 func round2(v float64) float64 {
 	if v < 0 {

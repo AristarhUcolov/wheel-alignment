@@ -113,43 +113,29 @@ func TestAccuracyCheckNeedsCalibration(t *testing.T) {
 	}
 }
 
-// TestGyroUnitsFound: Chrome on Android before version 66 reported rotation in
-// radians a second, against the specification. Turning the phone over during
-// the flat calibration — at least half a turn — tells which, and the caster
-// sweep must come out right either way.
-func TestGyroUnitsFound(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		unit  float64
-		scale float64
-	}{
-		{"degrees a second", 1, 1},
-		{"radians a second (old Chrome)", math.Pi / 180, 180 / math.Pi},
-	} {
-		r := newRig(t)
-		p := typicalPhone(51, 1)
-		p.gyroUnit = c.unit
-		pos := align.FL
-		w := simulate.WheelSpec{Camber: align.Deg(-0.4), Toe: align.Deg(0.05), Caster: align.Deg(4.2), SAI: align.Deg(11)}
-		r.cmd(phoneRequest{Wheel: pos.String()})
-		r.calibrate(p, w.SpinAxis(pos))
-		if got := r.l.devices[r.id].Cal.GyroScale; math.Abs(got-c.scale) > 1e-9 {
-			t.Fatalf("%s: gyroscope scale %.3f, want %.3f", c.name, got, c.scale)
-		}
-		caster := r.sweep(p, pos, w, 19.5, -20.5)
-		if math.Abs(caster-4.2) > 0.1 {
-			t.Errorf("%s: caster %.3f°, true 4.20°", c.name, caster)
-		}
+// TestTurnoverSeenInPart: the page was out of sight while the phone was turned
+// over on the table, and the gyroscope showed only a few degrees of it. The
+// program once took that for a browser counting in radians: from then on the
+// phone's own offset looked like spinning, it was never still again, and no
+// step would end.
+func TestTurnoverSeenInPart(t *testing.T) {
+	r := newRig(t)
+	p := typicalPhone(51, 1)
+	w := simulate.WheelSpec{Camber: align.Deg(-0.4), Toe: align.Deg(0.05), Caster: align.Deg(4.2), SAI: align.Deg(11)}
+	a := w.SpinAxis(align.FL)
+	r.cmd(phoneRequest{Wheel: "FL"})
+	r.cmd(phoneRequest{Cmd: "flat"})
+	r.hold(p, flatUp(), 3500*time.Millisecond)
+	r.now = r.now.Add(100 * time.Millisecond)
+	r.last, _ = r.l.handle(r.id, phoneRequest{Samples: []Sample{p.read(flatUp(), geom.V(0, 80, 0), 0.1)}})
+	r.hold(p, flatDown(), 3500*time.Millisecond)
+	r.hold(p, p.onRim(a, true), 3500*time.Millisecond)
+	r.hold(p, p.onRim(a, false), 3500*time.Millisecond)
+	if r.last.Step != StepLive || !r.last.Mounted {
+		t.Fatalf("the calibration did not end: %+v", r.last)
 	}
-}
-
-// TestGyroScaleUnclear: a turn-over the gyroscope saw as something in between
-// — neither a half turn in degrees nor in radians — must not change the scale.
-func TestGyroScaleUnclear(t *testing.T) {
-	for turn, want := range map[float64]float64{0: 0, 1: 0, 40: 0, 3.4: 180 / math.Pi, 9: 180 / math.Pi, 185: 1, 420: 1} {
-		if got := gyroScaleFrom(turn); got != want {
-			t.Errorf("turn %.1f: scale %.3f, want %.3f", turn, got, want)
-		}
+	if caster := r.sweep(p, align.FL, w, 19.5, -20.5); math.Abs(caster-4.2) > 0.1 {
+		t.Errorf("caster %.3f°, true 4.20°", caster)
 	}
 }
 
@@ -161,7 +147,7 @@ func (r *rig) sweep(p *simPhone, pos align.Position, w simulate.WheelSpec, first
 	a0 := w.SpinAxis(pos)
 	f0 := p.onRim(a0, true)
 	r.cmd(phoneRequest{Cmd: "caster"})
-	r.hold(p, f0, 2500*time.Millisecond)
+	r.hold(p, f0, 3500*time.Millisecond)
 	if r.last.Step != StepCasterOut {
 		r.t.Fatalf("%s: straight-ahead reading not taken: %+v", pos, r.last)
 	}
@@ -186,9 +172,43 @@ func (r *rig) sweep(p *simPhone, pos align.Position, w simulate.WheelSpec, first
 	if r.last.Step != StepCasterBack {
 		r.t.Fatalf("%s: second turn not taken at %.1f°: %+v", pos, second, r.last)
 	}
-	steer(second, 0, 2)
-	r.hold(p, f0, 2500*time.Millisecond)
+	r.at = steer(second, r.back, 2)
+	r.hold(p, r.at, 2500*time.Millisecond)
 	return r.hub.Frame().Params["caster_"+pos.String()].Value
+}
+
+// TestWheelsStraightDespiteDrift: by the end of a sweep the gyroscope may be off
+// by several degrees, and the phone must not go on asking for wheels that are
+// straight already. Left alone near zero they count as straight, after the
+// longer hold; far from it they are on the way, and there the button ends the
+// step. The caster is with the computer from the last reading on.
+func TestWheelsStraightDespiteDrift(t *testing.T) {
+	w := simulate.WheelSpec{Camber: align.Deg(-0.5), Toe: align.Deg(0.08), Caster: align.Deg(3.5), SAI: align.Deg(12)}
+	for _, c := range []struct {
+		back float64 // what the gyroscope makes of wheels that are straight
+		more time.Duration
+		want Step
+	}{
+		{1, 0, StepLive},
+		{4.5, 0, StepCasterBack},
+		{4.5, time.Second, StepLive},
+		{9, 5 * time.Second, StepCasterBack},
+	} {
+		r := newRig(t)
+		r.back = c.back
+		p := typicalPhone(62, 1)
+		r.cmd(phoneRequest{Wheel: "FL"})
+		r.calibrate(p, w.SpinAxis(align.FL))
+		caster := r.sweep(p, align.FL, w, 20, -20)
+		r.hold(p, r.at, c.more)
+		if r.last.Step != c.want {
+			t.Errorf("%.1f° from straight, still for 2.5 s and %v more: step %s, want %s", c.back, c.more, r.last.Step, c.want)
+		}
+		r.cmd(phoneRequest{Cmd: "cancel"})
+		if got := r.hub.Frame().Params["caster_FL"]; r.last.Step != StepLive || !got.Has || got.Value != caster || math.Abs(caster-3.5) > 0.1 {
+			t.Errorf("after the button: step %s, caster %.2f° (has %v), was %.2f°", r.last.Step, got.Value, got.Has, caster)
+		}
+	}
 }
 
 // TestCasterWrongWayWarns: steering the wheel in first and out second gives
@@ -236,7 +256,7 @@ func TestSteerDirectionShown(t *testing.T) {
 		r.cmd(phoneRequest{Wheel: pos.String()})
 		r.calibrate(p, w.SpinAxis(pos))
 		r.cmd(phoneRequest{Cmd: "caster"})
-		st := r.hold(p, p.onRim(w.SpinAxis(pos), true), 2500*time.Millisecond)
+		st := r.hold(p, p.onRim(w.SpinAxis(pos), true), 3500*time.Millisecond)
 		if st.Step != StepCasterOut || st.SteerDir != dirs[0] || st.SteerLo != minTurn || st.SteerHi != maxTurn {
 			t.Errorf("%s, first turn: direction %q window %.0f…%.0f, want %q %.0f…%.0f", pos, st.SteerDir, st.SteerLo, st.SteerHi, dirs[0], minTurn, maxTurn)
 		}

@@ -46,7 +46,7 @@ func (s *Server) SetPhone(l *phone.Link) {
 
 func (s *Server) phoneInfo(w http.ResponseWriter, r *http.Request) {
 	if s.phone == nil {
-		writeJSON(w, http.StatusOK, phone.Info{Devices: []phone.DeviceInfo{}})
+		writeJSON(w, http.StatusOK, phone.Info{Addresses: []phone.Address{}, Devices: []phone.DeviceInfo{}, Blocked: []phone.DeviceInfo{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.phone.Info())

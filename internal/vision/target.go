@@ -90,11 +90,12 @@ func (t Target) DiagonalMM() float64 {
 	return geom.V(w, h, 0).Len()
 }
 
-// DefaultTarget is a 9×6 board of 30 mm squares: about 240 × 150 mm of pattern,
-// which fits on one A4 sheet with a margin and is large enough to give useful
-// angular resolution at the two to three metres a camera stands from a wheel.
+// DefaultTarget is a board of 9×6 inner corners and 30 mm squares, large enough
+// to give useful angular resolution at the two to three metres a camera stands
+// from a wheel. With the outer squares it is 300 × 210 mm: two sheets of A4, or
+// one of A3. The boards the program prints for the wheels fit A4.
 func DefaultTarget() Target {
-	return Target{Name: i18n.T("A4 9x6 / 30 мм"), Cols: 9, Rows: 6, SquareMM: 30}
+	return Target{Cols: 9, Rows: 6, SquareMM: 30}
 }
 
 // Correspondences pairs this target's model points with detected image points.

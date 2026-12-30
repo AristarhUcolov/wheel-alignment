@@ -6,10 +6,12 @@ import (
 	"math/rand"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
+	"github.com/AristarhUcolov/wheel-alignment/internal/server"
 	"github.com/AristarhUcolov/wheel-alignment/internal/simulate"
 	"github.com/AristarhUcolov/wheel-alignment/internal/vision"
 )
@@ -188,5 +190,137 @@ func TestOpticalAlignRequiresLinkShot(t *testing.T) {
 
 	if rec.Code == http.StatusOK {
 		t.Errorf("два репера без связующего снимка должны быть отвергнуты, получено 200")
+	}
+}
+
+// axleScene is one axle of a car with a target on each wheel and one floor board
+// that both can be photographed with.
+type axleScene struct {
+	t     *testing.T
+	cam   vision.Camera
+	rng   *rand.Rand
+	veh   simulate.Vehicle
+	ref   vision.Target
+	refAt geom.Pose
+	front bool
+}
+
+func (a axleScene) wheels() []align.Position {
+	if a.front {
+		return []align.Position{align.FL, align.FR}
+	}
+	return []align.Position{align.RL, align.RR}
+}
+
+// photo is a wheel turned by ang, its target clamped askew.
+func (a axleScene) photo(p align.Position, tg vision.Target, ang float64) []byte {
+	a.t.Helper()
+	w := a.veh.Wheels[p]
+	spin := w.SpinAxis(p)
+	mount := geom.Rodrigues(spin.Any(), geom.Rad(1.9)).Mul(geom.RotationBetween(geom.V(0, 0, 1), spin))
+	turn := geom.Rodrigues(spin, geom.Rad(ang))
+	pose := geom.Pose{R: turn.Mul(mount), T: w.Center.Add(spin.Scale(85))}
+	dx := -1000.0
+	if a.front {
+		dx = 1000
+	}
+	eye := geom.V(w.Center.X+dx, p.SideSign()*2000, 1200)
+	cam := lookAtSrv(eye, w.Center.Add(a.refAt.T).Scale(0.5))
+	return renderScenePNGSuper(a.t, a.cam, []sceneBoard{{tg, cam.Mul(pose)}, {a.ref, cam.Mul(a.refAt)}}, 0.005, a.rng, 2)
+}
+
+func (a axleScene) total() float64 {
+	ws := a.wheels()
+	return (a.veh.Wheels[ws[0]].Toe + a.veh.Wheels[ws[1]].Toe).Deg()
+}
+
+// TestOneAxlePhotos: a job on the front axle needs the photos of two wheels and
+// one floor board, and gives camber and the sum of toe — on the screen and after
+// a restart too. The boards are those the program prints, a different one on
+// each wheel.
+func TestOneAxlePhotos(t *testing.T) {
+	dir := t.TempDir()
+	srv := testServer(t)
+	srv.SetDataDir(dir)
+	sc := axleScene{t: t, cam: opticalTestCamera(), rng: rand.New(rand.NewSource(31)), veh: simulate.Nominal(), front: true,
+		ref: vision.Target{Cols: 7, Rows: 6, SquareMM: 100}, refAt: geom.Pose{R: geom.Identity(), T: geom.V(3100, 0, 0)}}
+	sendJSON(t, srv, "/api/session", map[string]any{"scope": "front"})
+
+	// Each wheel has the board the program prints for it, and none is described.
+	camJSON, _ := json.Marshal(sc.cam)
+	files := map[string][]upload{}
+	for _, p := range sc.wheels() {
+		for i, ang := range []float64{0, 65, 130, 200} {
+			files["images_"+p.String()] = append(files["images_"+p.String()],
+				upload{name: strconv.Itoa(i) + ".png", data: sc.photo(p, server.DefaultWheelTargets[p], ang)})
+		}
+	}
+	fields := map[string]string{"camera_json": string(camJSON), "rim_diameter_in": "16"}
+	rec := postMultipart(t, srv, "/api/optical/align", fields, files)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	check := func(when string, srv http.Handler) {
+		t.Helper()
+		fr := frameOf(t, srv)
+		p := fr.Params["front_total_toe"]
+		t.Logf("%s: total toe %+.3f° (true %+.3f°)", when, p.Value, sc.total())
+		if !p.Has || !near(p.Value, sc.total(), 0.15) {
+			t.Errorf("%s: total toe %+v, want %.3f°", when, p, sc.total())
+		}
+		for _, w := range sc.wheels() {
+			c := fr.Params["camber_"+w.String()]
+			if want := sc.veh.Wheels[w].Camber.Deg(); !c.Has || !near(c.Value, want, 0.15) {
+				t.Errorf("%s: %s camber %+v, want %.2f°", when, w, c, want)
+			}
+			if fr.Params["toe_"+w.String()].Has {
+				t.Errorf("%s: %s has a toe of its own", when, w)
+			}
+		}
+	}
+	check("measured", srv)
+	check("after a restart", reopen(t, srv, dir))
+
+	// The whole car still needs all of its wheels.
+	sendJSON(t, srv, "/api/session", map[string]any{"scope": ""})
+	if rec = postMultipart(t, srv, "/api/optical/align", fields, files); rec.Code != http.StatusBadRequest {
+		t.Errorf("a whole car by two wheels: %d", rec.Code)
+	}
+}
+
+// TestTrailerByLiveCamera: a trailer has no front wheels to show the camera; the
+// two it has give their camber and the sum of toe.
+func TestTrailerByLiveCamera(t *testing.T) {
+	srv := testServer(t)
+	sc := axleScene{t: t, cam: opticalTestCamera(), rng: rand.New(rand.NewSource(32)), veh: simulate.Nominal(),
+		ref: vision.Target{Cols: 6, Rows: 5, SquareMM: 100}, refAt: geom.Pose{R: geom.Identity(), T: geom.V(-500, 0, 0)}}
+	sendJSON(t, srv, "/api/session", map[string]any{"scope": "rear"})
+	sendJSON(t, srv, "/api/optical/live", map[string]any{"camera": sc.cam, "camera_id": "phone1"})
+
+	boards := server.DefaultWheelTargets
+	for _, p := range sc.wheels() {
+		var last liveResp
+		for ang := 0.0; ang < 360 && !last.Done; ang += 40 {
+			last = postFrame(t, srv, "d=phone1&mode=spin", sc.photo(p, boards[p], ang))
+		}
+		if !last.Done {
+			t.Fatalf("%s: runout: %s", p, last.Message)
+		}
+	}
+	first := postFrame(t, srv, "d=phone1&mode=live", sc.photo(align.RL, boards[align.RL], 20))
+	if first.Camber == nil || first.TotalToe != nil || !strings.Contains(first.Message, align.RR.Label()) || strings.Contains(first.Message, align.FL.Label()) {
+		t.Errorf("one wheel of two: %+v", first)
+	}
+	r := postFrame(t, srv, "d=phone1&mode=live", sc.photo(align.RR, boards[align.RR], 80))
+	if r.TotalToe == nil || r.Toe != nil {
+		t.Fatalf("both wheels seen: %+v", r)
+	}
+	t.Logf("total toe %+.3f° (true %+.3f°): %s", *r.TotalToe, sc.total(), r.Message)
+	if !near(*r.TotalToe, sc.total(), 0.1) {
+		t.Errorf("total toe %.3f°, want %.3f°", *r.TotalToe, sc.total())
+	}
+	if p := frameOf(t, srv).Params["rear_total_toe"]; !p.Has || !near(p.Value, *r.TotalToe, 1e-3) {
+		t.Errorf("on the adjustment screen: %+v", p)
 	}
 }

@@ -146,8 +146,8 @@ func init() {
 		"Главное, что даёт замер заднего моста, — угол тяги. Мост, стоящий наискось, заставляет машину ехать боком и уводит руль.": "What measuring the rear axle mainly gives is the thrust angle. A skewed axle makes the car crab and pulls the steering.",
 
 		"Неразрезной мост на пружинах и тягах": "Live axle on coil springs and links",
-		"Мост на винтовых пружинах; его положение задают продольные реактивные тяги и поперечная тяга (Панара).":         "An axle on coil springs, located by longitudinal trailing links and a Panhard rod.",
-		"Сзади — картер моста и винтовые пружины; от моста вперёд идут две-четыре продольные тяги, поперёк — одна тяга.": "At the rear, the axle housing and coil springs; two to four links run forward from the axle, and one across.",
+		"Мост на винтовых пружинах, у автобусов — на пневмобаллонах; его положение задают продольные реактивные тяги и поперечная тяга (Панара).":    "An axle on coil springs — on buses, on air springs — located by longitudinal trailing links and a Panhard rod.",
+		"Сзади — картер моста и винтовые пружины или резиновые пневмобаллоны; от моста вперёд идут две-четыре продольные тяги, поперёк — одна тяга.": "At the rear, the axle housing and coil springs or rubber air bags; two to four links run forward from the axle, and one across.",
 		"ВАЗ-2101…2107 — задний мост":            "VAZ-2101…2107 — rear axle",
 		"ВАЗ-2121 «Нива» — задний мост":          "VAZ-2121 Niva — rear axle",
 		"Не регулируется: задан картером моста.": "Not adjustable: set by the axle housing.",

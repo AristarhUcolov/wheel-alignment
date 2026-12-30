@@ -160,7 +160,7 @@ func resolvedFigures(s specs.Spec) []ResolvedFigure {
 			}
 			// Toe is the figure people quote in millimetres, so show both.
 			if f.toe && rim > 0 {
-				fig.Detail = i18n.F("%.1f … %.1f мм на ободе %.0f\"",
+				fig.Detail = i18n.F("%.1f … %.1f мм на ободе %g\"",
 					f.r.Min.ToeMM(rim), f.r.Max.ToeMM(rim), s.RimDiameterIn)
 			}
 			out = append(out, fig)
@@ -170,7 +170,7 @@ func resolvedFigures(s specs.Spec) []ResolvedFigure {
 			out = append(out, ResolvedFigure{
 				Axle: ax.name, Name: i18n.T("Схождение задано в мм"),
 				Range:  i18n.F("%.1f … %.1f мм", ax.mm.Min, ax.mm.Max),
-				Detail: i18n.F("это %s … %s на ободе %.0f\"", ang.Min.FormatDegMin(), ang.Max.FormatDegMin(), s.RimDiameterIn),
+				Detail: i18n.F("это %s … %s на ободе %g\"", ang.Min.FormatDegMin(), ang.Max.FormatDegMin(), s.RimDiameterIn),
 			})
 		}
 	}

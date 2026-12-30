@@ -19,7 +19,11 @@ import (
 // as decimal degrees, front and rear swapped.
 func runCheckSpec(args []string) error {
 	fs := flag.NewFlagSet("check-spec", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage()) }
+	switch err := fs.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return nil
+	case err != nil:
 		return err
 	}
 	if fs.NArg() != 1 {

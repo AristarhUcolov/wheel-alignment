@@ -248,7 +248,9 @@ type Spec struct {
 
 	// RimDiameterIn is the reference diameter for any figure quoted in
 	// millimetres. A millimetre toe spec without its rim diameter is
-	// meaningless, and manuals frequently omit it, so it is required here.
+	// meaningless, and manuals frequently omit it, so it is required with one.
+	// Otherwise it is given only where the source gives it, and never for a
+	// class of cars: the program asks for the rim when it needs it.
 	RimDiameterIn float64 `json:"rim_diameter_in,omitempty"`
 
 	// TotalToeMM, where the original document quoted toe linearly. Kept

@@ -9,27 +9,32 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
 	"github.com/AristarhUcolov/wheel-alignment/internal/vision"
 )
 
 // runCalibrate measures a camera from a folder of photographs of the
 // calibration board.
 //
-// It is a separate command rather than part of the web interface because
-// calibration is done once per camera and never again, and because the photos
-// are already on disk: making someone upload twenty images through a browser to
-// produce a file they then have to save somewhere would be worse in every way.
+// The interface does the same. This is for whoever has the photographs in a
+// folder already, or no screen to click on: a server, a script.
 func runCalibrate(args []string) error {
 	fs := flag.NewFlagSet("calibrate", flag.ContinueOnError)
-	cols := fs.Int("cols", 9, "внутренних углов мишени по горизонтали")
-	rows := fs.Int("rows", 6, "внутренних углов мишени по вертикали")
-	square := fs.Float64("square", 30, "размер клетки мишени в миллиметрах")
-	out := fs.String("out", "", "файл для записи калибровки")
-	if err := fs.Parse(args); err != nil {
+	// 9×6 with 24 mm squares is the rear left wheel's board, one of those the
+	// program prints. The size of the square does not enter into the camera.
+	cols := fs.Int("cols", 9, "")
+	rows := fs.Int("rows", 6, "")
+	square := fs.Float64("square", 24, "")
+	out := fs.String("out", "", "")
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage()) }
+	switch err := fs.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return nil
+	case err != nil:
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("укажите каталог со снимками мишени: wheelalign calibrate <каталог>")
+		return errors.New(i18n.T("укажите каталог со снимками мишени: wheelalign calibrate <каталог>"))
 	}
 	dir := fs.Arg(0)
 
@@ -43,40 +48,32 @@ func runCalibrate(args []string) error {
 		return err
 	}
 	if len(paths) < 3 {
-		return fmt.Errorf("в каталоге %s найдено %d снимков — нужно минимум 3, а лучше 10–20", dir, len(paths))
+		return errors.New(i18n.F("в каталоге %s снимков мишени: %d — нужно минимум 3, а лучше 10–20", dir, len(paths)))
 	}
 
-	fmt.Printf("\n  Калибровка камеры\n")
-	fmt.Printf("  Мишень: %dx%d внутренних углов, клетка %.1f мм\n", *cols, *rows, *square)
-	fmt.Printf("  Снимков: %d\n\n", len(paths))
+	fmt.Print("\n  ", i18n.T("Калибровка камеры"), "\n")
+	fmt.Print("  ", i18n.F("Мишень: %dx%d внутренних углов, клетка %.1f мм", *cols, *rows, *square), "\n")
+	fmt.Print("  ", i18n.F("Снимков: %d", len(paths)), "\n\n")
 
-	var imgs []*vision.Gray
-	var labels []string
+	pics := vision.Pictures{Load: func(i int) (*vision.Gray, error) { return vision.LoadImage(paths[i]) }}
 	for _, p := range paths {
-		img, err := vision.LoadImage(p)
-		if err != nil {
-			fmt.Printf("  ✗ %-28s %v\n", filepath.Base(p), err)
-			continue
-		}
-		imgs = append(imgs, img)
-		labels = append(labels, filepath.Base(p))
+		pics.Names = append(pics.Names, filepath.Base(p))
 	}
-
-	res, err := vision.CalibrateFromImages(target, imgs, labels, vision.CalibrateOptions{})
+	res, err := vision.CalibrateFromImages(target, pics, vision.CalibrateOptions{})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("  Ошибка обратного проецирования: %.3f пикс\n", res.RMSPx)
+	fmt.Print("  ", i18n.F("Ошибка обратного проецирования: %.3f пикс", res.RMSPx), "\n")
 	fmt.Printf("  fx %.1f   fy %.1f   cx %.1f   cy %.1f\n",
 		res.Camera.Fx, res.Camera.Fy, res.Camera.Cx, res.Camera.Cy)
-	fmt.Printf("  дисторсия: k1 %.4f  k2 %.4f  p1 %.5f  p2 %.5f  k3 %.4f\n",
-		res.Camera.K1, res.Camera.K2, res.Camera.P1, res.Camera.P2, res.Camera.K3)
-	fmt.Printf("  покрытие кадра %.0f%%, разброс наклона мишени %.0f°\n\n",
-		res.CoverageFraction*100, res.TiltSpreadDeg)
+	fmt.Print("  ", i18n.F("дисторсия: k1 %.4f  k2 %.4f  p1 %.5f  p2 %.5f  k3 %.4f",
+		res.Camera.K1, res.Camera.K2, res.Camera.P1, res.Camera.P2, res.Camera.K3), "\n")
+	fmt.Print("  ", i18n.F("покрытие кадра %.0f%%, разброс наклона мишени %.0f°",
+		res.CoverageFraction*100, res.TiltSpreadDeg), "\n\n")
 
 	if len(res.Warnings) > 0 {
-		fmt.Println("  На что обратить внимание:")
+		fmt.Print("  ", i18n.T("На что обратить внимание:"), "\n")
 		for _, w := range res.Warnings {
 			fmt.Printf("   ! %s\n", wrap(w, 74, "     "))
 		}
@@ -90,26 +87,26 @@ func runCalibrate(args []string) error {
 	if err := res.Camera.Save(dest); err != nil {
 		return err
 	}
-	fmt.Printf("  Калибровка записана: %s\n", dest)
-	fmt.Printf("  Она понадобится при каждом оптическом замере — не потеряйте файл.\n\n")
+	fmt.Print("  ", i18n.F("Калибровка записана: %s", dest), "\n")
+	fmt.Print("  ", wrap(i18n.T("Выберите этот файл в программе: «Замер → Камера и мишени → Полный замер». Дальше она помнит камеру сама."), 74, "  "), "\n\n")
 
 	// A calibration good enough to publish a number from is worth saying so
 	// about; a poor one deserves to be called poor even though it "worked".
+	verdict := i18n.T("Качество: плохое. Пользоваться такой калибровкой не стоит.")
 	switch {
 	case res.RMSPx < 0.3 && res.TiltSpreadDeg >= 25 && res.CoverageFraction >= 0.5:
-		fmt.Println("  Качество: хорошее. Можно измерять.")
+		verdict = i18n.T("Качество: хорошее. Можно измерять.")
 	case res.RMSPx < 1.0:
-		fmt.Println("  Качество: приемлемое, но см. замечания выше — лучше переснять серию.")
-	default:
-		fmt.Println("  Качество: плохое. Пользоваться такой калибровкой не стоит.")
+		verdict = i18n.T("Качество: приемлемое, но см. замечания выше — лучше переснять серию.")
 	}
+	fmt.Print("  ", verdict, "\n")
 	return nil
 }
 
 func imageFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("не удалось прочитать каталог: %w", err)
+		return nil, fmt.Errorf(i18n.T("не удалось прочитать каталог: %w"), err)
 	}
 	var out []string
 	for _, e := range entries {

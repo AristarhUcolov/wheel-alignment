@@ -19,6 +19,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -45,7 +47,7 @@ func usage() string {
 Ключи калибровки:
   -cols   число внутренних углов мишени по горизонтали (по умолчанию 9)
   -rows   то же по вертикали (по умолчанию 6)
-  -square размер клетки в миллиметрах, измеренный штангенциркулем (по умолчанию 30)
+  -square размер клетки в миллиметрах, измеренный штангенциркулем (по умолчанию 24)
   -out    куда записать калибровку (по умолчанию camera.json в каталоге снимков)
 `)
 }
@@ -81,6 +83,7 @@ func main() {
 	if err := run(*addr, *open, *browser, *dataDir); err != nil {
 		fatal(err)
 	}
+	leave(0)
 }
 
 // userDataDir is where the owner's own data lives: %APPDATA%\wheelalign on
@@ -114,13 +117,48 @@ func pickLang(data string) string {
 
 func run(addr string, open, forceBrowser bool, dataFlag string) error {
 	data := userDataDir(dataFlag)
+	if abs, err := filepath.Abs(data); err == nil {
+		data = abs
+	}
 	if err := os.MkdirAll(data, 0o755); err != nil {
 		return fmt.Errorf(i18n.T("не удалось создать каталог данных %s: %w"), data, err)
 	}
-	setupLog(data)
-
 	// The language first, so that every message from here on is in it.
 	settingsPath := pickLang(data)
+
+	// The port before anything else: from here on a second copy started by an
+	// impatient click finds this one, and waits for it to answer. The log is
+	// this copy's only once it is certain that there is no other.
+	ln, lnErr := net.Listen("tcp", addr)
+	if r, ok := findRunning(data, addr, lnErr == nil); ok {
+		if lnErr == nil {
+			ln.Close()
+			lnErr = net.ErrClosed
+		}
+		if err := r.handOver(open); !errors.Is(err, errGone) {
+			return err
+		}
+	}
+	letItClose(data)
+	if lnErr != nil {
+		ln, lnErr = net.Listen("tcp", addr) // its place may be free by now
+	}
+	setupLog(data)
+	if lnErr != nil {
+		// Something else holds the port: any free one will do, the window is
+		// told where to look.
+		var err error
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return fmt.Errorf(i18n.T("не удалось открыть порт для интерфейса: %w"), err)
+		}
+	}
+	url := "http://" + ln.Addr().String() + "/"
+	release := claim(data, url)
+	done := func() {
+		dropEngine() // the next copy, which may be waiting already, needs its folder
+		release()
+	}
+	defer done()
 
 	db, err := specs.LoadWithUser(filepath.Join(data, "vehicles"))
 	if err != nil {
@@ -144,22 +182,25 @@ func run(addr string, open, forceBrowser bool, dataFlag string) error {
 	link := phone.NewLink(srv.Hub(), data)
 	srv.SetPhone(link)
 	defer link.Close()
+	stop := make(chan os.Signal, 1)
+	quit := func() {
+		select {
+		case stop <- os.Interrupt:
+		default: // it is stopping already
+		}
+	}
+	inWindow := open && !forceBrowser
+	switch {
+	case inWindow:
+		srv.SetShow(showWindow)
+	case open:
+		srv.SetBrowser(quit, "")
+	}
 	// Access that was on last time comes back on: a phone still showing the
 	// page reconnects without scanning the code again.
 	if err := link.Restore(); err != nil {
 		log.Printf("доступ для телефонов не включился: %v", err)
 	}
-
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		// Another copy of the program, or something else, holds the port:
-		// any free port will do, the window is told where to look.
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return fmt.Errorf(i18n.T("не удалось открыть порт для интерфейса: %w"), err)
-		}
-	}
-	url := "http://" + ln.Addr().String() + "/"
 
 	fmt.Print("\n  ", i18n.T("Сход-развал — открытый стенд"), "\n")
 	fmt.Print("  ", i18n.F("Автомобилей в базе: %d", db.Count()), "\n")
@@ -175,59 +216,94 @@ func run(addr string, open, forceBrowser bool, dataFlag string) error {
 		}
 	}()
 	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// The job is saved before the port is let go: the person may be
+		// starting the program again already. A request being answered is let
+		// finish, for the last number typed may be in it; a calculation from
+		// photographs, which takes a minute, is not waited for.
+		srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		var phones sync.WaitGroup
+		phones.Go(link.Close)
 		_ = hs.Shutdown(ctx)
+		phones.Wait()
 	}
 
-	if open && !forceBrowser {
-		// The window owns the main thread until it is closed; closing it
-		// ends the program.
-		werr := runWindow(url, data)
+	// inBrowser is the program without a window of its own, until it is told to
+	// end.
+	inBrowser := func() error {
+		if open {
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				_ = desktop.Open(url)
+			}()
+		}
+		fmt.Print("  ", i18n.T("Остановить: Ctrl+C"), "\n\n")
+
+		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+		select {
+		case err := <-errc:
+			return err
+		case <-stop:
+			fmt.Println("\n  " + i18n.T("Останавливаюсь…"))
+			shutdown()
+			return nil
+		}
+	}
+	if !inWindow {
+		return inBrowser()
+	}
+
+	// The window owns the main thread until it is closed; closing it ends the
+	// program.
+	after := func(werr error) error {
 		if werr == nil {
 			shutdown()
 			return nil
 		}
 		log.Printf("окно недоступно (%v), открываю браузер", werr)
-		if !errors.Is(werr, errNoWindow) {
-			notify(i18n.F("Окно программы не открылось: %s\n\nИнтерфейс откроется в браузере. "+
-				"Если нужно отдельное окно, установите Microsoft Edge WebView2 Runtime с сайта Microsoft.", werr.Error()))
+		srv.SetBrowser(quit, engineState(werr)) // the page says what is wrong
+		return inBrowser()
+	}
+	return after(runWindow(url, data, func(werr error) {
+		// The main thread is not coming back, and with it what this function
+		// has put off to its end.
+		err := after(werr)
+		link.Close()
+		srv.Close()
+		done()
+		if err != nil {
+			fatal(err)
 		}
-	}
-	if open {
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			_ = desktop.Open(url)
-		}()
-	}
-	fmt.Print("  ", i18n.T("Остановить: Ctrl+C"), "\n\n")
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	select {
-	case err := <-errc:
-		return err
-	case <-stop:
-		fmt.Println("\n  " + i18n.T("Останавливаюсь…"))
-		shutdown()
-		return nil
-	}
+		leave(0)
+	}))
 }
 
 // setupLog writes the log to the data directory as well: a program started
-// from a shortcut has no console, and "it did not start" needs a trace.
+// from a shortcut has no console, and "it did not start" needs a trace. So does
+// a crash: what Go has to say about it goes to the console too.
 func setupLog(data string) {
-	f, err := os.OpenFile(filepath.Join(data, "wheelalign.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := openLog(data)
 	if err != nil {
 		return
 	}
 	log.SetOutput(io.MultiWriter(f, os.Stderr))
 	log.SetFlags(log.LstdFlags)
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+// openLog begins a new log and keeps the one of last time beside it: after a
+// crash people start the program again first and report it afterwards. A copy
+// that still has the old log open keeps it, and this one writes below.
+func openLog(data string) (*os.File, error) {
+	path := filepath.Join(data, "wheelalign.log")
+	_ = os.Rename(path, filepath.Join(data, "wheelalign.prev.log"))
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 }
 
 func fatal(err error) {
 	log.Println("ошибка:", err)
 	fmt.Fprintln(os.Stderr, i18n.T("Ошибка:"), err)
 	notify(i18n.F("Ошибка: %s", err.Error()))
-	os.Exit(1)
+	leave(1)
 }

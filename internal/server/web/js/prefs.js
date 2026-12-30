@@ -19,8 +19,12 @@ const DEFAULTS = {
   voiceRate: 1,
   workshop: { name: '', contacts: '', who: '' },
   welcomed: false,      // приветствие уже показано
+  noEngineTold: false,  // сказано, почему программа открылась в браузере, а не в окне
   recent: [],           // последние выбранные автомобили
-  method: 'manual',     // способ замера: manual | phone | optical | sensor | demo
+  method: 'manual',     // способ замера: manual | phone | optical | printout | sensor | demo
+  camberBy: 'gauge',    // развал руками: gauge — угломер, plumb — отвес
+  toeBy: 'string',      // схождение руками: string — струны, tape — рулетка между колёсами
+  sheetToe: 'deg',      // схождение в распечатке со стенда: deg | mm
   liveView: 'overview', // вид экрана регулировки: overview | front | rear
   helper: {},           // помощник «сколько крутить»: «машина|угол» → градусов на шаг регулятора
 };
@@ -74,13 +78,19 @@ let timer = null;
 function persist() {
   clearTimeout(timer);
   timer = setTimeout(() => {
+    timer = null;
     api('/api/settings', { method: 'POST', body: { ui: prefs } }).catch(() => {});
   }, 300);
 }
+// Сменили настройку и сразу закрыли окно — дослать.
+window.addEventListener('beforeunload', () => {
+  if (timer) navigator.sendBeacon('/api/settings', new Blob([JSON.stringify({ ui: prefs })], { type: 'application/json' }));
+});
 
 // Записать немедленно — перед перезагрузкой страницы (смена языка).
 export async function flushPrefs() {
   clearTimeout(timer);
+  timer = null;
   try { await api('/api/settings', { method: 'POST', body: { ui: prefs } }); } catch { /* без сохранения */ }
 }
 
@@ -115,7 +125,10 @@ export function setHelper(key, value) {
 }
 
 export function resetPrefs() {
-  const keep = { welcomed: true, recent: prefs.recent, workshop: prefs.workshop, helper: prefs.helper, method: prefs.method };
+  const keep = {
+    welcomed: true, noEngineTold: prefs.noEngineTold, recent: prefs.recent, workshop: prefs.workshop, helper: prefs.helper,
+    method: prefs.method, camberBy: prefs.camberBy, toeBy: prefs.toeBy, sheetToe: prefs.sheetToe,
+  };
   Object.assign(prefs, structuredClone(DEFAULTS), keep);
   applyPrefs();
   persist();

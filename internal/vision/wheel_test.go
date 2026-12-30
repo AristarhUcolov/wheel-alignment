@@ -1,6 +1,7 @@
 package vision_test
 
 import (
+	"errors"
 	"math"
 	"math/rand"
 	"testing"
@@ -58,7 +59,7 @@ func TestWheelSpinAxisFromImages(t *testing.T) {
 		imgs = append(imgs, renderBoard(cam, tg, vehicleToCam.Mul(inVehicle), 3, 0.006, rng))
 	}
 
-	res, err := vision.WheelSpinAxis(cam, tg, imgs, vision.DetectOptions{})
+	res, err := vision.WheelSpinAxis(cam, tg, vision.Loaded(imgs...), vision.DetectOptions{})
 	if err != nil {
 		t.Fatalf("WheelSpinAxis: %v", err)
 	}
@@ -88,23 +89,32 @@ func TestWheelSpinAxisRejectsTooFewFrames(t *testing.T) {
 	tg := vision.DefaultTarget()
 	rng := rand.New(rand.NewSource(2))
 
-	// Two good frames and one blank.
+	// Two good frames, one blank and one that cannot be read.
 	pose := geom.Pose{R: geom.RotY(geom.Rad(-20)).Mul(geom.RotX(geom.Rad(12))), T: geom.V(0, 0, 900)}
 	imgs := []*vision.Gray{
 		renderBoard(cam, tg, pose, 3, 0.004, rng),
 		renderBoard(cam, tg, geom.Pose{R: pose.R.Mul(geom.RotZ(geom.Rad(20))), T: pose.T}, 3, 0.004, rng),
 		vision.NewGray(cam.Width, cam.Height),
 	}
-	res, err := vision.WheelSpinAxis(cam, tg, imgs, vision.DetectOptions{})
+	pics := vision.Pictures{Names: []string{"a", "b", "blank", "torn"}, Load: func(i int) (*vision.Gray, error) {
+		if i == 3 {
+			return nil, errors.New("torn file")
+		}
+		return imgs[i], nil
+	}}
+	res, err := vision.WheelSpinAxis(cam, tg, pics, vision.DetectOptions{})
 	if err == nil {
-		t.Error("three frames with only two boards must be refused")
+		t.Error("four frames with only two boards must be refused")
 	}
 	if res.Used != 2 {
 		t.Errorf("expected 2 usable frames, got %d", res.Used)
 	}
 	// The blank frame must be reported as failed, not silently dropped.
-	if len(res.Frames) != 3 || res.Frames[2].OK {
+	if len(res.Frames) != 4 || res.Frames[2].OK || res.Frames[2].Name != "blank" {
 		t.Errorf("the blank frame should be recorded as a failure: %+v", res.Frames)
+	}
+	if len(res.Frames) == 4 && res.Frames[3].Error != "torn file" {
+		t.Errorf("the file that cannot be read should say why: %+v", res.Frames[3])
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -39,7 +40,8 @@ import (
 //
 // After that each wheel only has to be seen. Camber needs nothing else — the
 // floor is the reference. Toe needs the whole car, so it appears once all four
-// wheels have been seen with the car standing where it will be adjusted.
+// wheels have been seen with the car standing where it will be adjusted; in a
+// job on one axle, or on a trailer, its two wheels are enough for their sum.
 // Caster comes from steering a front wheel on its turn plate while the camera
 // watches: the spin axis sweeps a cone about the steering axis.
 //
@@ -117,7 +119,6 @@ type liveOptical struct {
 	dir    string
 	wheels map[align.Position]vision.Target
 	refs   []vision.Target
-	rimIn  float64
 	toRoot map[int]geom.Pose
 	// links keeps every estimate of each floor target's place relative to the
 	// root; toRoot is their average. One frame with two floor targets far away
@@ -133,10 +134,20 @@ type liveOptical struct {
 	caster  map[align.Position][2]float64 // measured caster and SAI
 	seen    map[align.Position]seenWheel
 	names   map[string]string // device id → name, for the desktop
+
+	// fresh names the mode a device has just been put into: what is left of
+	// an earlier attempt at the same thing is dropped with the first frame
+	// that shows which wheel it is about.
+	fresh map[string]string
+
+	// photoCam is the camera the photographs are taken with. It is not one of
+	// cams: a phone's camera app and its video stream see different pictures.
+	photoCam   *vision.Camera
+	photoCamAt time.Time
 }
 
 func newLiveOptical() *liveOptical {
-	lo := &liveOptical{rimIn: 15, names: map[string]string{}, cams: map[string]vision.Camera{},
+	lo := &liveOptical{names: map[string]string{}, fresh: map[string]string{}, cams: map[string]vision.Camera{},
 		wheels: map[align.Position]vision.Target{}, refs: append([]vision.Target(nil), DefaultFloorTargets...)}
 	for p, t := range DefaultWheelTargets {
 		lo.wheels[p] = t
@@ -189,7 +200,7 @@ func insideBoard(a, b vision.Target) bool {
 // read back too, so the program opens where the person left off.
 func (s *Server) SetDataDir(dir string) {
 	s.dataPath = dir
-	s.optLive.loadCameras(dir)
+	s.optLive.loadKept(dir)
 	s.loadJob(dir)
 }
 
@@ -222,6 +233,7 @@ type LiveFrameResponse struct {
 	Done     bool     `json:"done,omitempty"`
 	Camber   *float64 `json:"camber,omitempty"`
 	Toe      *float64 `json:"toe,omitempty"`
+	TotalToe *float64 `json:"total_toe,omitempty"` // of the axle, in a job on one axle
 	Caster   *float64 `json:"caster,omitempty"`
 	SAI      *float64 `json:"sai,omitempty"`
 	Warn     string   `json:"warn,omitempty"`
@@ -253,6 +265,9 @@ func (s *Server) opticalFrame(w http.ResponseWriter, r *http.Request) {
 	lo.mu.Lock()
 	if name := strings.TrimSpace(q.Get("name")); name != "" {
 		lo.names[dev] = truncateName(name)
+	}
+	if q.Get("start") == "1" {
+		lo.fresh[dev] = q.Get("mode")
 	}
 	distinct := lo.distinct()
 	lo.mu.Unlock()
@@ -306,6 +321,9 @@ func truncateName(s string) string {
 func (s *Server) frameCalib(dev string, img *vision.Gray) LiveFrameResponse {
 	lo := s.optLive
 	lo.mu.Lock()
+	if lo.startsAnew(dev, modeCalib) {
+		delete(lo.calib, dev)
+	}
 	boards, _ := lo.search()
 	if run := lo.calib[dev]; run != nil && run.w == img.W && run.h == img.H {
 		boards = []vision.Target{run.target}
@@ -407,8 +425,9 @@ func (s *Server) frameCalib(dev string, img *vision.Gray) LiveFrameResponse {
 	dir := lo.dir
 	lo.mu.Unlock()
 	if dir != "" {
-		_ = os.MkdirAll(filepath.Join(dir, "cameras"), 0o755)
-		_ = res.Camera.Save(filepath.Join(dir, "cameras", dev+".json"))
+		if err := writeFile(filepath.Join(dir, "cameras", dev+".json"), res.Camera); err != nil {
+			log.Printf("калибровка камеры не сохранена: %v", err)
+		}
 	}
 	resp.Done, resp.Progress = true, 1
 	resp.Message = i18n.F("Камера откалибрована: СКО %.2f пикс по %d кадрам. Калибровка сохранена для этого телефона.", res.RMSPx, len(views))
@@ -416,6 +435,18 @@ func (s *Server) frameCalib(dev string, img *vision.Gray) LiveFrameResponse {
 		resp.Warn = strings.Join(res.Warnings, " ")
 	}
 	return resp
+}
+
+// startsAnew reports, once, that a device has been put into a mode by hand and
+// not just gone on sending frames in it. A wheel turned halfway and left, or a
+// sweep broken off, must not be joined to the next attempt: the camera and the
+// car may both have moved. The caller holds lo.mu.
+func (lo *liveOptical) startsAnew(dev, mode string) bool {
+	if lo.fresh[dev] != mode {
+		return false
+	}
+	delete(lo.fresh, dev)
+	return true
 }
 
 func (lo *liveOptical) calibProgress(dev string, resp LiveFrameResponse) LiveFrameResponse {
@@ -500,6 +531,9 @@ func (s *Server) frameSpin(dev string, named align.Position, hasNamed bool, img 
 	resp.Wheel = p.String()
 
 	lo.mu.Lock()
+	if lo.startsAnew(dev, modeSpin) {
+		delete(lo.spins, p)
+	}
 	run := lo.spins[p]
 	if run == nil {
 		run = &spinRun{}
@@ -673,22 +707,22 @@ func (s *Server) frameLive(dev string, named align.Position, img *vision.Gray) L
 		seen[q] = v
 	}
 	name := lo.names[dev]
-	rim := lo.rimIn
 	lo.mu.Unlock()
 	if name == "" {
 		name = i18n.N("Камера")
 	}
 
+	sess := measure.OpticalSession{Wheels: map[align.Position]vision.RegisteredWheel{}}
+	for q, v := range seen {
+		sess.Wheels[q] = vision.RegisteredWheel{Axis: v.axis, Center: v.center, Used: 1}
+	}
 	var res *align.Result
 	if len(seen) == 4 {
-		wheels := map[align.Position]vision.RegisteredWheel{}
-		for q, v := range seen {
-			wheels[q] = vision.RegisteredWheel{Axis: v.axis, Center: v.center, Used: 1}
-		}
-		if r, err := (measure.OpticalSession{Wheels: wheels, RimDiameterMM: align.Inches(rim)}).Result(); err == nil {
+		if r, err := sess.Result(); err == nil {
 			res = &r
 		}
 	}
+	scope := s.hub.Config().Scope
 
 	var parts []string
 	for _, w := range ps {
@@ -717,15 +751,40 @@ func (s *Server) frameLive(dev string, named align.Position, img *vision.Gray) L
 	if res == nil {
 		var missing []string
 		for _, q := range align.AllPositions {
-			if _, ok := seen[q]; !ok {
+			if _, ok := seen[q]; !ok && scope.Has(q) {
 				missing = append(missing, q.Label())
 			}
 		}
-		parts = append(parts, i18n.F("Схождение появится, когда камера увидит все четыре колеса — осталось: %s.", strings.Join(missing, ", ")))
+		left := strings.Join(missing, ", ")
+		switch {
+		case scope == live.ScopeAll:
+			parts = append(parts, i18n.F("Схождение появится, когда камера увидит все четыре колеса — осталось: %s.", left))
+		case len(missing) > 0:
+			parts = append(parts, i18n.F("Схождение появится, когда камера увидит оба колеса оси — осталось: %s.", left))
+		default:
+			if v, ok := s.axleToe(sess, scope == live.ScopeFront); ok {
+				resp.TotalToe = &v
+				parts = append(parts, i18n.F("Схождение оси, сумма: %+.2f°.", v))
+			}
+		}
 	}
 	resp.Message = strings.Join(parts, " ")
 	resp.Warn = why
 	return resp
+}
+
+// axleToe publishes the total toe of an axle measured on its own.
+func (s *Server) axleToe(sess measure.OpticalSession, front bool) (float64, bool) {
+	r, err := sess.Axle(front)
+	if err != nil {
+		return 0, false
+	}
+	a := r.Rear
+	if front {
+		a = r.Front
+	}
+	v := round4(a.TotalToe.Deg())
+	return v, s.hub.StreamTotalToe(front, v, liveSource) == nil
 }
 
 // ── Caster ────────────────────────────────────────────────────────────
@@ -779,6 +838,9 @@ func (s *Server) frameCaster(dev string, named align.Position, hasNamed bool, im
 	up := geom.V(0, 0, 1)
 
 	lo.mu.Lock()
+	if lo.startsAnew(dev, modeCaster) {
+		delete(lo.casters, p)
+	}
 	run := lo.casters[p]
 	if run == nil {
 		// Straight ahead is where the wheel was last measured, if that was
@@ -867,14 +929,13 @@ func (s *Server) forward(p align.Position, straight, up geom.Vec3) geom.Vec3 {
 	for q, v := range lo.seen {
 		seen[q] = v
 	}
-	rim := lo.rimIn
 	lo.mu.Unlock()
 	if len(seen) == 4 {
 		wheels := map[align.Position]vision.RegisteredWheel{}
 		for q, v := range seen {
 			wheels[q] = vision.RegisteredWheel{Axis: v.axis, Center: v.center, Used: 1}
 		}
-		if res, err := (measure.OpticalSession{Wheels: wheels, RimDiameterMM: align.Inches(rim)}).Result(); err == nil {
+		if res, err := (measure.OpticalSession{Wheels: wheels}).Result(); err == nil {
 			if wr, ok := res.Wheels[p.String()]; ok {
 				x = geom.Rodrigues(up, sg*wr.ToeGeometric.Rad()).MulVec(x).Unit()
 			}
@@ -935,34 +996,12 @@ func (lo *liveOptical) link(f vision.LiveFrame) (bool, int) {
 				if len(lo.links[k]) > 30 {
 					lo.links[k] = lo.links[k][1:]
 				}
-				lo.toRoot[k] = averagePose(lo.links[k])
+				lo.toRoot[k] = geom.AveragePoses(lo.links[k])
 				samples = max(samples, len(lo.links[k]))
 			}
 		}
 	}
 	return added, samples
-}
-
-// averagePose averages poses: translations directly, rotations as small
-// turns away from the first.
-func averagePose(ps []geom.Pose) geom.Pose {
-	if len(ps) == 1 {
-		return ps[0]
-	}
-	base := ps[0].R
-	var rot, tr geom.Vec3
-	for _, p := range ps {
-		ax, ang := geom.AxisAngle(base.T().Mul(p.R))
-		rot = rot.Add(ax.Scale(ang))
-		tr = tr.Add(p.T)
-	}
-	n := float64(len(ps))
-	rot, tr = rot.Scale(1/n), tr.Scale(1/n)
-	r := base
-	if a := rot.Len(); a > 1e-12 {
-		r = base.Mul(geom.Rodrigues(rot.Scale(1/a), a))
-	}
-	return geom.Pose{R: geom.Orthonormalize(r), T: tr}
 }
 
 // rootFor picks a floor target in the frame that is tied to the root.
@@ -1023,12 +1062,22 @@ func foundList(f vision.LiveFrame, in liveInput) []string {
 // LiveOpticalState is the live camera mode as the desktop shows it.
 type LiveOpticalState struct {
 	WheelTargets map[string]vision.Target `json:"wheel_targets"`
-	Distinct     bool                     `json:"distinct"`
-	Refs         []vision.Target          `json:"refs"`
-	RimIn        float64                  `json:"rim_in"`
-	Cameras      []LiveCameraInfo         `json:"cameras"`
-	Linked       []int                    `json:"linked"`
-	Wheels       map[string]LiveWheelInfo `json:"wheels"`
+	// Defaults are the wheel boards as they come with the program.
+	Defaults map[string]vision.Target `json:"default_wheel_targets"`
+	Distinct bool                     `json:"distinct"`
+	Refs     []vision.Target          `json:"refs"`
+	Cameras  []LiveCameraInfo         `json:"cameras"`
+	Linked   []int                    `json:"linked"`
+	Wheels   map[string]LiveWheelInfo `json:"wheels"`
+	// PhotoCamera is the camera photographs are taken with, once calibrated.
+	PhotoCamera *PhotoCameraInfo `json:"photo_camera,omitempty"`
+}
+
+// PhotoCameraInfo describes the calibration kept for photographs.
+type PhotoCameraInfo struct {
+	Size  string    `json:"size"`
+	RMSPx float64   `json:"rms_px"`
+	At    time.Time `json:"at"`
 }
 
 // LiveCameraInfo is one calibrated camera.
@@ -1058,10 +1107,14 @@ func (s *Server) liveOpticalState(w http.ResponseWriter, r *http.Request) {
 func (lo *liveOptical) state() LiveOpticalState {
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
-	st := LiveOpticalState{WheelTargets: map[string]vision.Target{}, Distinct: lo.distinct(), Refs: lo.refs,
-		RimIn: lo.rimIn, Cameras: []LiveCameraInfo{}, Linked: []int{}, Wheels: map[string]LiveWheelInfo{}}
+	st := LiveOpticalState{WheelTargets: map[string]vision.Target{}, Defaults: map[string]vision.Target{}, Distinct: lo.distinct(), Refs: lo.refs,
+		Cameras: []LiveCameraInfo{}, Linked: []int{}, Wheels: map[string]LiveWheelInfo{}}
 	for p, t := range lo.wheels {
 		st.WheelTargets[p.String()] = t
+		st.Defaults[p.String()] = DefaultWheelTargets[p]
+	}
+	if c := lo.photoCam; c != nil {
+		st.PhotoCamera = &PhotoCameraInfo{Size: fmt.Sprintf("%d×%d", c.Width, c.Height), RMSPx: round4(c.CalibrationRMSPx), At: lo.photoCamAt}
 	}
 	for id, c := range lo.cams {
 		name := lo.names[id]
@@ -1107,13 +1160,15 @@ type LiveOpticalSettings struct {
 	WheelTargets map[string]vision.Target `json:"wheel_targets,omitempty"`
 	WheelTarget  *vision.Target           `json:"wheel_target,omitempty"`
 	Refs         []vision.Target          `json:"refs,omitempty"`
-	RimIn        float64                  `json:"rim_in,omitempty"`
 	// Reset forgets clamp calibrations, links and seen wheels — for a new car
 	// or targets moved. Camera calibrations are kept: they belong to the
 	// cameras.
 	Reset bool `json:"reset,omitempty"`
 	// ForgetCamera drops one camera's calibration.
 	ForgetCamera string `json:"forget_camera,omitempty"`
+	// PhotoCamera sets the camera photographs are taken with, from the
+	// camera.json of an earlier calibration.
+	PhotoCamera *vision.Camera `json:"photo_camera,omitempty"`
 	// Camera sets a camera's calibration directly (a camera.json made from
 	// frames of the same video stream).
 	Camera   *vision.Camera `json:"camera,omitempty"`
@@ -1127,6 +1182,13 @@ func (s *Server) setLiveOptical(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lo := s.optLive
+	if req.PhotoCamera != nil {
+		if err := req.PhotoCamera.Validate(); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		lo.rememberCamera(*req.PhotoCamera)
+	}
 	if req.WheelTarget != nil || len(req.WheelTargets) > 0 || len(req.Refs) > 0 {
 		lo.mu.Lock()
 		wheels := map[align.Position]vision.Target{}
@@ -1174,13 +1236,11 @@ func (s *Server) setLiveOptical(w http.ResponseWriter, r *http.Request) {
 		lo.wheels, lo.refs = wheels, refs
 		if changed {
 			lo.resetLocked()
+			lo.saveBoardsLocked()
 		}
 		lo.mu.Unlock()
 	}
 	lo.mu.Lock()
-	if req.RimIn > 0 {
-		lo.rimIn = req.RimIn
-	}
 	if req.Reset {
 		lo.resetLocked()
 		s.hub.Clear(liveSource)
@@ -1264,14 +1324,19 @@ func (lo *liveOptical) resetLocked() {
 
 // ── Printing the targets ──────────────────────────────────────────────
 
-// targetsPDF returns the boards to print as a PDF at exact size: the four
-// wheel boards and the floor boards of the live mode (which=live, wheels,
-// floor), or one board given in the query (which=one: cols, rows, square).
+// targetsPDF returns the boards to print as a PDF at exact size. which is a
+// list of them: a wheel ("FL"), a floor board ("floor1"), a group ("wheels",
+// "floor"); without it, all of them. Or which=one: a board given in the query
+// itself (cols, rows, square).
 func (s *Server) targetsPDF(w http.ResponseWriter, r *http.Request) {
-	items, _, paper, err := s.printItems(r)
+	boards, paper, err := s.printItems(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	var items []vision.PrintItem
+	for _, b := range boards {
+		items = append(items, vision.PrintItem{Label: b.Label, Target: b.Target})
 	}
 	doc, err := vision.TargetsPDF(items, paper)
 	if err != nil {
@@ -1283,9 +1348,11 @@ func (s *Server) targetsPDF(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(doc)
 }
 
-// TargetPlanInfo is how one board will print. Label is what the sheet itself
-// says (ASCII: the PDF has no Cyrillic font); Name is for the interface.
+// TargetPlanInfo is how one board will print. ID is what to ask for it by.
+// Label is what the sheet itself says (ASCII: the PDF has no Cyrillic font);
+// Name is for the interface.
 type TargetPlanInfo struct {
+	ID     string           `json:"id"`
 	Label  string           `json:"label"`
 	Name   string           `json:"name"`
 	Target vision.Target    `json:"target"`
@@ -1295,70 +1362,70 @@ type TargetPlanInfo struct {
 
 // targetsPlan says how many sheets each board takes on the chosen paper.
 func (s *Server) targetsPlan(w http.ResponseWriter, r *http.Request) {
-	items, names, paper, err := s.printItems(r)
+	out, paper, err := s.printItems(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out := make([]TargetPlanInfo, 0, len(items))
-	for i, it := range items {
-		pl, err := vision.Plan(it.Target, paper)
-		info := TargetPlanInfo{Label: it.Label, Name: names[i], Target: it.Target, Plan: pl}
+	for i := range out {
+		pl, err := vision.Plan(out[i].Target, paper)
+		out[i].Plan = pl
 		if err != nil {
-			info.Error = err.Error()
+			out[i].Error = err.Error()
 		}
-		out = append(out, info)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// printItems lists the boards to print, with the interface name of each.
-func (s *Server) printItems(r *http.Request) ([]vision.PrintItem, []string, vision.Paper, error) {
+// printItems lists the boards asked for.
+func (s *Server) printItems(r *http.Request) ([]TargetPlanInfo, vision.Paper, error) {
 	q := r.URL.Query()
 	paper, ok := vision.Papers[strings.ToLower(q.Get("paper"))]
 	if !ok {
 		paper = vision.Papers["a4"]
 	}
-	var items []vision.PrintItem
-	var names []string
-	add := func(label, name string, t vision.Target) {
-		items = append(items, vision.PrintItem{Label: label, Target: t})
-		names = append(names, name)
-	}
-	which := q.Get("which")
-	if which == "one" {
+	var out []TargetPlanInfo
+	if q.Get("which") == "one" {
 		t := vision.Target{Cols: formIntQ(q.Get("cols")), Rows: formIntQ(q.Get("rows")), SquareMM: formFloatQ(q.Get("square"))}
 		if err := t.Validate(); err != nil {
-			return nil, nil, paper, err
+			return nil, paper, err
 		}
-		add("TARGET", i18n.T("Мишень"), t)
-		return items, names, paper, nil
+		return append(out, TargetPlanInfo{ID: "one", Label: "TARGET", Name: i18n.T("Мишень"), Target: t}), paper, nil
+	}
+	asked := map[string]bool{}
+	for _, id := range strings.Split(q.Get("which"), ",") {
+		asked[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+	wanted := func(id, group string) bool {
+		return asked[""] || asked["live"] || asked[group] || asked[strings.ToLower(id)]
 	}
 	lo := s.optLive
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
-	if which == "" || which == "live" || which == "wheels" {
-		if lo.distinct() {
-			for _, p := range align.AllPositions {
-				add("WHEEL "+p.String(), p.Label(), lo.wheels[p])
-			}
-		} else {
-			add("WHEEL (all four)", i18n.T("Все четыре колеса"), lo.wheels[align.FL])
+	distinct, common := lo.distinct(), false
+	for _, p := range align.AllPositions {
+		switch {
+		case !wanted(p.String(), "wheels"):
+		case distinct:
+			out = append(out, TargetPlanInfo{ID: p.String(), Label: "WHEEL " + p.String(), Name: p.Label(), Target: lo.wheels[p]})
+		case !common: // one board that goes from wheel to wheel
+			common = true
+			out = append(out, TargetPlanInfo{ID: "wheels", Label: "WHEEL (all four)", Name: i18n.T("Все четыре колеса"), Target: lo.wheels[p]})
 		}
 	}
-	if which == "" || which == "live" || which == "floor" {
-		for i, t := range lo.refs {
-			name := i18n.T("Напольная передняя")
-			if i > 0 {
-				name = i18n.T("Напольная задняя")
-			}
-			add(fmt.Sprintf("FLOOR %d", i+1), name, t)
+	for i, t := range lo.refs {
+		name := i18n.T("Напольная передняя")
+		if i > 0 {
+			name = i18n.T("Напольная задняя")
+		}
+		if id := fmt.Sprintf("floor%d", i+1); wanted(id, "floor") {
+			out = append(out, TargetPlanInfo{ID: id, Label: fmt.Sprintf("FLOOR %d", i+1), Name: name, Target: t})
 		}
 	}
-	if len(items) == 0 {
-		return nil, nil, paper, errors.New(i18n.T("не выбрано ни одной мишени"))
+	if len(out) == 0 {
+		return nil, paper, errors.New(i18n.T("не выбрано ни одной мишени"))
 	}
-	return items, names, paper, nil
+	return out, paper, nil
 }
 
 func formIntQ(s string) int {

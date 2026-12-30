@@ -236,11 +236,11 @@ func TestDegMinFormatting(t *testing.T) {
 		deg  float64
 		want string
 	}{
-		{0, "+0°00'"},
-		{-0.5, "-0°30'"},
-		{3.25, "+3°15'"},
-		{-2.75, "-2°45'"},
-		{0.99999, "+1°00'"},
+		{0, "+0°00′"},
+		{-0.5, "−0°30′"},
+		{3.25, "+3°15′"},
+		{-2.75, "−2°45′"},
+		{0.99999, "+1°00′"},
 	}
 	for _, c := range cases {
 		if got := align.Deg(c.deg).FormatDegMin(); got != c.want {

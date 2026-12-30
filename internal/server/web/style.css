@@ -359,7 +359,8 @@ header.top {
   overflow: hidden;
 }
 .top-vehicle .t { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; }
-.top-vehicle .s { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+/* Подписи о подвеске — то, что осталось: название машины и источник допусков важнее. */
+.top-vehicle .s { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
 .top-right { display: flex; align-items: center; gap: 12px; flex: none; }
 .clock { font-family: var(--num); font-size: 17px; color: var(--muted); min-width: 64px; text-align: right; }
 .sources { display: flex; gap: 6px; }
@@ -494,12 +495,13 @@ label.f > input, label.f > select, label.f > textarea { width: 100%; }
 
 label.f { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
 label.f small { color: var(--dim); font-size: 12px; line-height: 1.35; }
+label.f small.error { color: var(--red); margin: 0; }
 input[type=text], input[type=number], input[type=search], select, textarea {
   background: var(--screen); border: 1px solid var(--line2); border-radius: 7px;
   padding: 8px 10px; color: var(--text); outline: none; min-width: 0;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--focus-soft); }
-input[data-num] { font-family: var(--num); font-size: 15px; }
+input[data-num], input[data-angle], input[data-rim] { font-family: var(--num); font-size: 15px; }
 input[aria-invalid] { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
 label.chk { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
 label.chk input { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--green); flex: none; }
@@ -533,12 +535,25 @@ ul.plain li { margin: 4px 0; }
 }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 .toast.bad { border-color: var(--red); }
+/* Уведомление с кнопкой — например «Вернуть»: его можно нажать. */
+.toast.act.show { pointer-events: auto; display: flex; align-items: center; gap: 14px; }
+.toast .btn { flex: none; }
 
 /* Переключатель из нескольких кнопок: тема, размер, единицы. */
 .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; flex-wrap: wrap; }
 .seg button { border: none; background: none; padding: 8px 14px; cursor: pointer; color: var(--muted); font-size: 13.5px; }
 .seg button + button { border-left: 1px solid var(--line2); }
 .seg button.on, .seg button[aria-pressed=true] { background: var(--blue); color: var(--on-accent); }
+
+/* Выбор из двух-трёх вариантов с подписью: что меряем, чем меряем. */
+.ways { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin: 0 0 14px; }
+.ways .way { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ways .way > span { color: var(--muted); font-size: 13.5px; }
+.ways > p { flex: 1 1 100%; margin: 0; max-width: 900px; }
+.small { font-size: 13px; }
+.res { margin-top: 10px; }
+.res:empty { display: none; }
+.res > * + *, #boxHint > div + div { margin-top: 6px; }
 
 /* ── Язык и поддержка проекта ─────────────────────────────────────── */
 
@@ -650,23 +665,89 @@ details.help div { margin-top: 6px; font-size: 13px; color: var(--muted); }
 }
 .tab.on { background: var(--panel); border-color: var(--line); color: var(--text); }
 .tab em { font-style: normal; font-size: 11px; color: var(--amber); margin-left: 4px; }
-.wheelgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.wheelgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
 .wcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
 .wcard h3 { margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
 .wcard .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
 .wcard .live-mini { font-family: var(--num); font-size: 13px; color: var(--muted); }
 .wcard .live-mini b { font-size: 15px; }
+.wcard .live-mini small { color: var(--dim); font-size: 11.5px; }
+#mBody details.panel, #mBody #tapeBox, #mBody .narrow-panel { margin-top: 12px; }
+#mBody details > summary { cursor: pointer; }
+#mBody details.panel > summary { font-weight: 600; }
+#mBody details.panel > summary .muted { font-weight: 400; }
+#mBody details.panel > summary + * { margin-top: 10px; }
+#mBody .panel > h2:first-child { margin-top: 0; }
+#mBody ol.plain { padding-left: 20px; margin: 0; }
+#mBody ol.plain + p { margin-top: 10px; }
+#mBody .panel > .wheelgrid { margin: 12px 0; }
+.wcard .sweep { margin-top: 10px; }
+.wcard .sweep > summary { color: var(--blue); font-size: 13.5px; }
+.wcard .sweep .pair { margin-top: 8px; }
+/* Числа есть, но на экране сейчас другие. */
+.idle { margin: 0 0 10px; font-size: 12.5px; color: var(--amber); }
+.idle .linklike { font-size: 12.5px; }
+.narrow-panel { max-width: 460px; }
+label.f.tyre-size { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+label.f.tyre-size > input { width: 150px; }
+.rim-box > p { margin: 8px 0 0; max-width: 760px; }
+.under-cards { margin: -8px 0 16px; }
+/* Лист со стенда: как на бумаге — угол, левое, правое. */
+.sheet-grid { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 8px 10px; align-items: start; }
+.sheet-grid > b { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.sheet-grid .lab { padding-top: 8px; font-size: 14px; }
+.sheet-grid .lab small { display: block; color: var(--dim); font-size: 11.5px; }
+.sheet-grid .cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sheet-grid .cell.both { grid-column: 2 / -1; }
+.sheet-grid .cell input { width: 100%; font-family: var(--num); font-size: 15px; }
+.sheet-grid .cell small { min-height: 15px; color: var(--dim); font: 11.5px var(--num); }
+.sheet-grid .cell small.good { color: var(--green); }
+.sheet-grid .cell small.bad { color: var(--red); }
+.sheet-grid .cell small.marginal { color: var(--amber); }
+
+/* ── Журнал ─────────────────────────────────────────────────────────── */
+
+.jlist { display: grid; gap: 8px; margin-top: 14px; max-width: 1180px; }
+#screen-journal .search-row { max-width: 560px; }
+.jrow {
+  display: grid; grid-template-columns: 130px minmax(180px, 1fr) minmax(170px, auto) auto; gap: 6px 16px; align-items: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+}
+.jrow.current { border-color: var(--blue); }
+.jdate b, .jcar b { display: block; font-size: 14.5px; }
+.jdate span, .jcar span { color: var(--muted); font-size: 12.5px; }
+.jcar .plate { font-family: var(--num); color: var(--text); border: 1px solid var(--line2); border-radius: 5px; padding: 0 6px; }
+.jres { display: flex; flex-direction: column; gap: 2px; }
+.jv { font-size: 12.5px; color: var(--muted); }
+.jv.good { color: var(--green); }
+.jv.bad { color: var(--red); }
+.jv.marginal { color: var(--amber); }
+.jact { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+html.narrow .jrow { grid-template-columns: auto 1fr auto; grid-template-areas: "date car car" "res res act"; }
+html.narrow .jdate { grid-area: date; }
+html.narrow .jcar { grid-area: car; }
+html.narrow .jres { grid-area: res; }
+html.narrow .jact { grid-area: act; }
 .filedrop {
   display: block; border: 1.5px dashed var(--line2); border-radius: 9px; padding: 16px;
   text-align: center; cursor: pointer; color: var(--muted); margin: 10px 0 6px;
 }
-.filedrop:hover { border-color: var(--blue); color: var(--text); }
+.filedrop:hover, .filedrop.over { border-color: var(--blue); color: var(--text); }
+/* Поле файла спрятано от глаз, но не от клавиатуры: рамка — вокруг того, что видно. */
+.filedrop, label.btn { position: relative; }
+.filedrop:focus-within, label.btn:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.camline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 14px; }
+.boardpick .cols3 { margin-top: 8px; }
+.scroll-x { overflow-x: auto; }
+table.sizes { max-width: 620px; }
+table.sizes td { vertical-align: middle; padding: 4px 8px; }
+table.sizes input { width: 100%; min-width: 64px; max-width: 110px; }
 .filedrop.ready { border-style: solid; border-color: var(--green-dim); color: var(--green); }
-/* Пять способов — в один ряд на обычном экране: под ними сразу видно поля
+/* Шесть способов — в один ряд на обычном экране: под ними сразу видно поля
    выбранного способа, а не пустое место. */
-.method-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 8px; margin-bottom: 18px; }
+.method-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-bottom: 18px; }
 .method {
-  text-align: left; padding: 11px 12px; border-radius: 10px; cursor: pointer;
+  display: flex; flex-direction: column; text-align: left; padding: 11px 12px; border-radius: 10px; cursor: pointer;
   background: var(--panel); border: 1px solid var(--line);
 }
 .method:hover { border-color: var(--line2); }
@@ -702,14 +783,15 @@ details.help div { margin-top: 6px; font-size: 13px; color: var(--muted); }
   font-size: 15px; font-weight: 600;
 }
 .verdict .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--dim); flex: none; }
-.verdict .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verdict .txt { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .verdict.good { border-color: var(--green-dim); background: var(--green-bg); color: var(--green); }
 .verdict.good .dot { background: var(--green); box-shadow: 0 0 10px var(--green); }
 .verdict.bad { border-color: var(--red-dim); background: var(--red-bg); color: var(--red); }
 .verdict.bad .dot { background: var(--red); box-shadow: 0 0 10px var(--red); }
 .verdict.marginal { border-color: var(--amber-dim); background: var(--amber-bg); color: var(--amber); }
 .verdict.marginal .dot { background: var(--amber); }
-.verdict small { color: var(--muted); font-weight: 400; font-size: 12.5px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Не хватает места — сокращается пояснение, а не сам итог. */
+.verdict small { flex: 0 1 auto; min-width: 0; color: var(--muted); font-weight: 400; font-size: 12.5px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .units { display: flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; flex: none; }
 .units button { border: none; background: none; padding: 7px 11px; cursor: pointer; color: var(--muted); font-size: 13px; }
 .units button.on { background: var(--blue); color: var(--on-accent); }
@@ -740,7 +822,10 @@ details.help div { margin-top: 6px; font-size: 13px; color: var(--muted); }
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
   padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 7px; min-height: 0; overflow: hidden;
 }
-.ov-wheel h4 { margin: 0; font-size: 12.5px; color: var(--muted); font-weight: 600; letter-spacing: .3px; text-transform: uppercase; display: flex; justify-content: space-between; flex: none; }
+/* Ось, которую не меряют: на месте, но не ждёт показаний. */
+.ov-wheel.off, .axv.off { opacity: .45; }
+.ov-wheel h4 { margin: 0; font-size: 12.5px; color: var(--muted); font-weight: 600; letter-spacing: .3px; text-transform: uppercase; display: flex; justify-content: space-between; gap: 10px; flex: none; white-space: nowrap; }
+.ov-wheel h4 .src { overflow: hidden; text-overflow: ellipsis; }
 .ov-wheel .vbox { flex: 1 1 0; min-height: 0; container-type: size; display: flex; flex-direction: column; justify-content: center; padding: 4px 10px; }
 .ov-wheel .vbox .bar { height: clamp(14px, 24cqh, 44px); width: 100%; flex: none; }
 .ov-wheel .vbox .val { font-size: clamp(18px, min(31cqh, 15cqw), 50px); }
@@ -773,6 +858,8 @@ details.help div { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .vbox .lbl .name { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .vbox .lbl .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vbox .lbl .mm { font-family: var(--num); color: var(--dim); }
+.vbox.rough .lbl .mm { color: var(--amber); }
+.rough-note { display: inline-block; max-width: 190px; font: 400 12px/1.35 var(--font); white-space: normal; }
 .vbox .bar { display: block; width: 100%; height: 36px; margin: 2px 0 0; overflow: visible; }
 .bar .tl { fill: var(--zone-label); font-family: var(--num); }
 .bar .tl.nom { fill: var(--zone-label-nom); }
@@ -878,6 +965,10 @@ table.params td.v.good { color: var(--green); }
 table.params td.v.bad { color: var(--red); }
 table.params td.v.marginal { color: var(--amber); }
 table.params td.v .glyph { font-weight: 700; margin-left: 5px; }
+table.params td.spec { white-space: nowrap; }
+table.params .mm, table.params .more { display: block; color: var(--dim); font-size: 12px; font-family: var(--num); }
+table.params .more { color: var(--muted); font-size: 12.5px; font-family: inherit; }
+table.rep th:first-child { width: 27%; }
 table.params tr.axle td { background: var(--bg2); font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
 ol.steps { padding-left: 22px; }
 ol.steps li { margin: 8px 0; }
@@ -945,12 +1036,15 @@ ol.steps .why { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .phone-panel { max-width: 1100px; }
 .qr { background: #fff; padding: 12px; border-radius: 10px; flex: none; width: 236px; height: 236px; }
 .qr svg { width: 100%; height: 100%; display: block; }
+.ph-help { margin: 12px 0; }
+.ph-help summary { cursor: pointer; font-weight: 600; }
+.ph-help[open] { padding: 10px 14px; border: 1px solid var(--line2); border-radius: 8px; }
 .modal .steps-dots { display: flex; gap: 6px; margin: 0 0 14px; }
 .modal .steps-dots i { width: 28px; height: 4px; border-radius: 2px; background: var(--line2); }
 .modal .steps-dots i.on { background: var(--blue); }
 .choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 12px 0; }
 .choice {
-  text-align: left; padding: 14px; border-radius: 10px; cursor: pointer;
+  display: flex; flex-direction: column; text-align: left; padding: 14px; border-radius: 10px; cursor: pointer;
   background: var(--bg2); border: 1px solid var(--line); color: var(--text);
 }
 .choice:hover { border-color: var(--line2); }
@@ -991,16 +1085,36 @@ ol.steps .why { color: var(--muted); font-size: 13px; margin-top: 3px; }
   main { overflow: visible; }
   .screen { display: none !important; }
   #screen-report { display: block !important; padding: 0; }
-  .panel { background: #fff; border-color: #bbb; }
-  table.params td, table.params th { border-color: #ccc; color: #000; }
-  table.params td.v.good { color: #0a7a33; }
-  table.params td.v.bad { color: #c00; }
-  .muted, .note, .lede { color: #444; }
-  .warn, .danger-box, .ok-box, .note { background: #f6f6f6; color: #000; }
-  .badge { color: #000; border-color: #999; background: none; }
-  input[type=text], input[type=number] { background: #fff; color: #000; border: none; padding: 0; }
-  .kv > div:nth-child(odd) { color: #444; }
+  /* Бумага белая при любой теме на экране, а фон принтер не печатает:
+     все цвета текста — тёмные, итог виден и без цвета, по знаку. */
+  :root, :root[data-theme], :root[data-theme][data-palette] {
+    --text: #000; --muted: #333; --dim: #555;
+    --bg: #fff; --bg2: #eee; --panel: #fff; --panel2: #fff; --line: #ccc; --line2: #999;
+    --green: #0a7030; --red: #c00000; --amber: #8a5000; --blue: #1c5fd6;
+    --warn-text: #000; --danger-text: #000; --ok-text: #000;
+    color-scheme: light;
+  }
+  :root[data-theme][data-palette=cb] { --green: #005ea8; --red: #b04a00; --amber: #6f6400; }
+  .report-head h1 { font-size: 20px; margin: 0; }
+  .panel, .panel + .panel { padding: 8px 12px; margin-top: 8px !important; border-color: #bbb; box-shadow: none; }
+  .panel h2 { font-size: 15px; margin-bottom: 4px; }
+  .kv { gap: 2px 12px; margin: 0; font-size: 12.5px; }
+  .kv input { border-bottom: 1px dotted #999 !important; border-radius: 0; }
+  .warn, .danger-box, .ok-box, .note { padding: 6px 10px; margin-top: 6px; }
+  .badge[class] { color: #000; border-color: #999; background: none; }
+  input[type=text], input[type=number], select { background: none; color: #000; border: none; padding: 0; }
+  select { appearance: none; }
+  ::placeholder { color: transparent; }
+  table.params { font-size: 12.5px; }
+  table.params th, table.params td { padding: 3px 6px; }
+  table.params td.v { font-size: 13.5px; }
+  table.params .mm, table.params .more { font-size: 11px; line-height: 1.3; }
+  table.params tr.axle td { border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: 11px; }
+  tr, li, .kv, .warn, .danger-box, .ok-box { break-inside: avoid; }
+  h2, tr.axle { break-after: avoid; }
+  ol.steps li { margin: 5px 0; }
 }
+@page { margin: 12mm; }
 
 /* Узкое окно — с учётом выбранного масштаба интерфейса (класс ставит prefs.js). */
 html.narrow .app { grid-template-columns: 62px 1fr; }
@@ -1010,7 +1124,7 @@ html.narrow .brand { width: auto; }
 html.narrow .brand div { display: none; }
 html.narrow .vgrid { grid-template-columns: 1fr; }
 /* Узкий экран: способы замера — в один ряд, без описаний; что умеет каждый, видно по значкам. */
-html.narrow .method-cards { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
+html.narrow .method-cards { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); }
 html.narrow .method > span:not(.caps) { display: none; }
 html.narrow .method .cap small { display: none; }
 html.narrow .ov { grid-template-columns: 1fr 1.1fr 1fr; }

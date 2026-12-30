@@ -53,7 +53,7 @@ type LinkEdge struct {
 // Boards must all differ in layout — two identical boards in one frame cannot be
 // told apart. Any board never seen together with the others, directly or through
 // a chain, cannot be placed and is reported as such rather than guessed at.
-func LinkReferences(cam Camera, refs []Target, imgs []*Gray, opt DetectOptions) (LinkResult, error) {
+func LinkReferences(cam Camera, refs []Target, pics Pictures, opt DetectOptions) (LinkResult, error) {
 	if len(refs) == 0 {
 		return LinkResult{}, errors.New(i18n.T("не задано ни одной напольной мишени"))
 	}
@@ -75,14 +75,18 @@ func LinkReferences(cam Camera, refs []Target, imgs []*Gray, opt DetectOptions) 
 		return res, nil // nothing to link
 	}
 
-	// Collect edges: for every frame, every pair of boards seen together.
-	type edge struct {
-		to   int
-		pose geom.Pose // maps `from` coordinates into `to` coordinates
-	}
-	adj := make(map[int][]edge)
+	// between[{a, b}] is every estimate of the pose that maps a's coordinates
+	// into b's, one for each frame that shows both. Two boards far away and
+	// nearly edge-on are the weakest measurement of the whole chain, and the
+	// error of it turns both front wheels alike, so all the estimates count.
+	between := map[[2]int][]geom.Pose{}
 
-	for fi, img := range imgs {
+	for fi := range pics.Names {
+		img, err := pics.Load(fi)
+		if err != nil {
+			res.Warnings = append(res.Warnings, i18n.F("Связующий снимок %d не прочитан: %s", fi+1, err.Error()))
+			continue
+		}
 		dets, errs := DetectBoards(img, refs, opt)
 		poses := make(map[int]geom.Pose)
 		for i := range refs {
@@ -107,11 +111,9 @@ func LinkReferences(cam Camera, refs []Target, imgs []*Gray, opt DetectOptions) 
 		}
 		for a, pa := range poses {
 			for b, pb := range poses {
-				if a == b {
-					continue
+				if a < b {
+					between[[2]int{a, b}] = append(between[[2]int{a, b}], pb.Inverse().Mul(pa))
 				}
-				// From a's coordinates into b's coordinates.
-				adj[a] = append(adj[a], edge{to: b, pose: pb.Inverse().Mul(pa)})
 			}
 		}
 		res.Edges = append(res.Edges, LinkEdge{
@@ -125,14 +127,20 @@ func LinkReferences(cam Camera, refs []Target, imgs []*Gray, opt DetectOptions) 
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		for _, e := range adj[cur] {
-			if _, done := res.ToRoot[e.to]; done {
+		for next := range refs {
+			if _, done := res.ToRoot[next]; done {
 				continue
 			}
-			// e.pose maps cur → e.to, so its inverse maps e.to → cur, and then
-			// cur → root composes on the left.
-			res.ToRoot[e.to] = res.ToRoot[cur].Mul(e.pose.Inverse())
-			queue = append(queue, e.to)
+			toCur := geom.IdentityPose() // maps next's coordinates into cur's
+			if ps := between[[2]int{next, cur}]; len(ps) > 0 {
+				toCur = geom.AveragePoses(ps)
+			} else if ps := between[[2]int{cur, next}]; len(ps) > 0 {
+				toCur = geom.AveragePoses(ps).Inverse()
+			} else {
+				continue
+			}
+			res.ToRoot[next] = res.ToRoot[cur].Mul(toCur)
+			queue = append(queue, next)
 		}
 	}
 

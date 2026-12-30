@@ -3,6 +3,7 @@ package vision
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
 	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
@@ -10,7 +11,7 @@ import (
 )
 
 var (
-	ErrTooFewViews           = i18n.Err("для калибровки нужно не менее 3 снимков мишени")
+	ErrTooFewViews           = i18n.Err("мало годных снимков мишени")
 	ErrDegenerateCalibration = i18n.Err("снимки не определяют параметры камеры")
 )
 
@@ -400,22 +401,30 @@ func calibrationWarnings(r CalibrationResult, nViews int) []string {
 	return out
 }
 
-// CalibrateFromImages detects the board in each image and calibrates from the
-// result. Images that fail detection are reported and skipped rather than
+// CalibrateFromImages detects the board in each picture and calibrates from the
+// result. Pictures that fail detection are reported and skipped rather than
 // aborting the whole run — one bad photograph out of twenty should not cost the
 // other nineteen.
-func CalibrateFromImages(target Target, imgs []*Gray, labels []string, opt CalibrateOptions) (CalibrationResult, error) {
-	if len(imgs) == 0 {
+func CalibrateFromImages(target Target, pics Pictures, opt CalibrateOptions) (CalibrationResult, error) {
+	n := len(pics.Names)
+	if n == 0 {
 		return CalibrationResult{}, ErrTooFewViews
 	}
-	w, h := imgs[0].W, imgs[0].H
+	var w, h int
 	var views []CalibrationView
 	var skipped []string
 
-	for i, img := range imgs {
-		label := i18n.F("снимок %d", i+1)
-		if i < len(labels) && labels[i] != "" {
-			label = labels[i]
+	for i, label := range pics.Names {
+		if label == "" {
+			label = i18n.F("снимок %d", i+1)
+		}
+		img, err := pics.Load(i)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", label, err))
+			continue
+		}
+		if w == 0 {
+			w, h = img.W, img.H
 		}
 		if img.W != w || img.H != h {
 			skipped = append(skipped, i18n.F("%s: другой размер кадра (%dx%d вместо %dx%d)",
@@ -431,8 +440,8 @@ func CalibrateFromImages(target Target, imgs []*Gray, labels []string, opt Calib
 	}
 
 	if len(views) < 3 {
-		return CalibrationResult{}, fmt.Errorf(i18n.T("%w: распознано только %d из %d снимков. %v"),
-			ErrTooFewViews, len(views), len(imgs), skipped)
+		return CalibrationResult{}, fmt.Errorf(i18n.T("%w: распознано только %d из %d, а нужно минимум 3. %s"),
+			ErrTooFewViews, len(views), n, strings.Join(skipped, "; "))
 	}
 	res, err := CalibrateCamera(target, views, w, h, opt)
 	if err != nil {

@@ -1,9 +1,15 @@
 package server_test
 
 import (
+	"encoding/json"
+	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/AristarhUcolov/wheel-alignment/internal/align"
 	"github.com/AristarhUcolov/wheel-alignment/internal/live"
 	"github.com/AristarhUcolov/wheel-alignment/internal/server"
 )
@@ -84,11 +90,76 @@ func TestJobSurvivesRestart(t *testing.T) {
 	}
 }
 
+// TestJobOfVersion24: the file was written by version 2.4.0 itself. Whoever
+// updates in the middle of a job finds all of it: the car, the readings on the
+// screen and in the form, both snapshots with their dates, the notes.
+func TestJobOfVersion24(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "session-2.4.0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old struct {
+		Before, After struct {
+			Time   time.Time
+			Result align.Result
+		}
+	}
+	if err := json.Unmarshal(b, &old); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := testServer(t)
+	srv.SetDataDir(dir)
+	v := decode[server.SessionView](t, get(t, srv, "/api/session"))
+	if v.Vehicle == nil || v.Vehicle.ID != "vaz-2101-2107-classic" || v.RimDiameterIn != 13 || v.TrackFrontMM != 1365 || v.TrackRearMM != 1321 {
+		t.Errorf("the car: %+v, rim %v, tracks %v and %v", v.Vehicle, v.RimDiameterIn, v.TrackFrontMM, v.TrackRearMM)
+	}
+	if v.ReportMeta != (server.ReportMeta{Plate: "А 123 ВС", Odo: "120000", Who: "Иван"}) || !v.Checks["p1"] || v.Box["lf"] != "100" || v.Notes["toot_l"] != "20" {
+		t.Errorf("the notes: %+v, %v, %v, %v", v.ReportMeta, v.Checks, v.Box, v.Notes)
+	}
+	if m := v.Manual["FL"]; m.Camber180 == nil || *m.Camber180 != 0.3 || m.SweepOut == nil || *m.SweepOut != 1.2 || m.HalfSweep == nil || *m.HalfSweep != 20 {
+		t.Errorf("the form: %+v", m)
+	}
+
+	fr := decode[live.Frame](t, get(t, srv, "/api/live/frame"))
+	near := func(key string, want align.Angle) {
+		t.Helper()
+		if p := fr.Params[key]; !p.Has || math.Abs(p.Value-want.Deg()) > 1e-3 {
+			t.Errorf("%s on the screen: %v (%v), it was %.4f", key, p.Value, p.Has, want.Deg())
+		}
+	}
+	for _, p := range align.AllPositions {
+		w := old.After.Result.Wheels[p.String()]
+		near("camber_"+p.String(), w.Camber)
+		near("toe_"+p.String(), w.ToeThrust)
+		if p.IsFront() {
+			near("caster_"+p.String(), *w.Caster)
+		}
+	}
+	near("thrust_angle", old.After.Result.ThrustAngle)
+
+	rv := decode[server.ReportView](t, get(t, srv, "/api/report"))
+	if rv.Before == nil || rv.After == nil {
+		t.Fatalf("a snapshot is lost: before %v, after %v", rv.Before != nil, rv.After != nil)
+	}
+	if !rv.Before.Time.Equal(old.Before.Time) || !rv.After.Time.Equal(old.After.Time) {
+		t.Errorf("the dates: %v and %v, they were %v and %v", rv.Before.Time, rv.After.Time, old.Before.Time, old.After.Time)
+	}
+	if !rv.After.Report.HasSpec || len(rv.After.Report.Params) == 0 {
+		t.Error("the report of a kept snapshot is empty")
+	}
+}
+
 // TestManualFormClearsEmptiedField: the form is the source of truth for the
 // numbers typed in. Emptying a field takes that number off the screen — and
 // only that number: a sensor's reading on the same wheel is not the form's.
 func TestManualFormClearsEmptiedField(t *testing.T) {
 	srv := testServer(t)
+	sendJSON(t, srv, "/api/session", map[string]any{"rim_diameter_in": 15})
 	send := func(body map[string]any) live.Frame {
 		t.Helper()
 		rec := sendJSON(t, srv, "/api/live/manual", body)
@@ -143,8 +214,8 @@ func TestNewJobStartsClean(t *testing.T) {
 			t.Errorf("%s: the previous car is still there: vehicle %v, before %v, manual %v, checks %v, report %+v",
 				when, v.Vehicle, v.HasBefore, v.Manual, v.Checks, v.ReportMeta)
 		}
-		if v.RimDiameterIn != 15 {
-			t.Errorf("%s: rim %v, want the neutral 15″", when, v.RimDiameterIn)
+		if v.RimDiameterIn != 0 {
+			t.Errorf("%s: rim %v″, and nobody has said what this car has", when, v.RimDiameterIn)
 		}
 		if fr := decode[live.Frame](t, get(t, h, "/api/live/frame")); fr.Measured != 0 {
 			t.Errorf("%s: %d readings of the previous car on screen", when, fr.Measured)
@@ -190,6 +261,7 @@ func TestRimChangeRecomputesStringToe(t *testing.T) {
 // the screen, but the toe typed on the same wheel still shows.
 func TestBadFieldDoesNotBlockTheRest(t *testing.T) {
 	srv := testServer(t)
+	sendJSON(t, srv, "/api/session", map[string]any{"rim_diameter_in": 15})
 	sendJSON(t, srv, "/api/live/manual", map[string]any{"wheel": "FR", "replace": true, "camber": 0.3})
 	rec := sendJSON(t, srv, "/api/live/manual", map[string]any{"wheel": "FR", "replace": true, "camber": 45, "toe_front_mm": 50.5, "toe_rear_mm": 50})
 	if rec.Code != http.StatusBadRequest {

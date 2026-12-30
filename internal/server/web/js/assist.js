@@ -6,10 +6,13 @@
 // помогут никому. Голос читает выбранный угол и говорит, когда всё в допуске.
 // Это же и для тех, кто плохо видит экран.
 
-import { state, on } from './state.js';
+import { state, on, keepStreamWhile } from './state.js';
 import { prefs } from './prefs.js';
 import { t, lang } from './i18n.js';
 import { shortLabel, isToeKey, statusText } from './fmt.js';
+import { rimMM } from './rim.js';
+
+keepStreamWhile(() => prefs.sound || prefs.voice);
 
 // ── Звук ─────────────────────────────────────────────────────────────
 
@@ -136,11 +139,6 @@ const track = { key: null, status: null, spokenAt: 0, spokenV: null, nextBeep: 0
 function labelOf(key) {
   const info = state.session && state.session.params ? state.session.params[key] : null;
   return info ? info.label : shortLabel(key);
-}
-
-function rimMM() {
-  const ss = state.session;
-  return ss ? (ss.rim_diameter_in || 0) * 25.4 : 0;
 }
 
 function phrase(key, p, withGo = true) {

@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/align"
@@ -25,6 +26,7 @@ type liveResp struct {
 	Done     bool     `json:"done"`
 	Camber   *float64 `json:"camber"`
 	Toe      *float64 `json:"toe"`
+	TotalToe *float64 `json:"total_toe"`
 	Caster   *float64 `json:"caster"`
 	SAI      *float64 `json:"sai"`
 	Warn     string   `json:"warn"`
@@ -62,7 +64,7 @@ func TestLiveCamera(t *testing.T) {
 
 	// The camera is set directly here; learning it from frames has its own test.
 	rec := sendJSON(t, srv, "/api/optical/live", map[string]any{
-		"refs": []vision.Target{frontRef, rearRef}, "camera": cam, "camera_id": "phone1", "rim_in": 16,
+		"refs": []vision.Target{frontRef, rearRef}, "camera": cam, "camera_id": "phone1",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("settings: %d %s", rec.Code, rec.Body.String())
@@ -260,6 +262,42 @@ func TestTargetsPDF(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/pdf" ||
 		!bytes.HasPrefix(rec.Body.Bytes(), []byte("%PDF")) {
 		t.Fatalf("PDF: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+// TestPrintJustWhatIsNeeded: a job on one axle takes two wheel boards and one
+// floor board, and a floor board alone is a dozen sheets.
+func TestPrintJustWhatIsNeeded(t *testing.T) {
+	srv := testServer(t)
+	ids := func(which string) string {
+		var out []string
+		for _, p := range decode[[]server.TargetPlanInfo](t, get(t, srv, "/api/targets/plan?paper=a4&which="+which)) {
+			out = append(out, p.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	for which, want := range map[string]string{
+		"":              "FL FR RL RR floor1 floor2",
+		"wheels":        "FL FR RL RR",
+		"floor":         "floor1 floor2",
+		"RL,RR,floor1":  "RL RR floor1",
+		"fr":            "FR",
+		"wheels,floor2": "FL FR RL RR floor2",
+	} {
+		if got := ids(which); got != want {
+			t.Errorf("which=%q: %s, want %s", which, got, want)
+		}
+	}
+	// One board for every wheel is printed once, whichever wheels are asked for.
+	sendJSON(t, srv, "/api/optical/live", map[string]any{"wheel_target": vision.Target{Cols: 8, Rows: 5, SquareMM: 25}})
+	if got := ids("FL,FR,floor1"); got != "wheels floor1" {
+		t.Errorf("one board for all wheels: %s", got)
+	}
+	if rec := get(t, srv, "/api/targets/pdf?which=floor1"); rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "%PDF") {
+		t.Errorf("one floor board: %d", rec.Code)
+	}
+	if rec := get(t, srv, "/api/targets/pdf?which=nothing"); rec.Code != http.StatusBadRequest {
+		t.Errorf("no such board: %d", rec.Code)
 	}
 }
 

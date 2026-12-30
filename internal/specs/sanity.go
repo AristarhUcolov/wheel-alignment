@@ -69,7 +69,7 @@ func Sanity(s Spec) []string {
 		if ax.mm != nil && s.RimDiameterIn > 0 {
 			ang := ax.mm.ToAngle(s.RimDiameterMM())
 			if math.Abs(ang.Nominal.Deg()) > 1.2 {
-				add(i18n.T("%s: %.1f…%.1f мм схождения на ободе %.0f\" — это %s … %s. "+
+				add(i18n.T("%s: %.1f…%.1f мм схождения на ободе %g\" — это %s … %s. "+
 					"Такой угол очень велик; проверьте диаметр обода, к которому отнесены миллиметры."),
 					ax.name, ax.mm.Min, ax.mm.Max, s.RimDiameterIn,
 					ang.Min.FormatDegMin(), ang.Max.FormatDegMin())
@@ -78,7 +78,7 @@ func Sanity(s Spec) []string {
 
 		if lim := ax.spec.MaxCrossCamber; lim != nil && lim.Deg() > 2 {
 			add(i18n.T("%s: допустимая разница развала по бортам %s — это очень много, "+
-				"обычно не более 0°30'."), ax.name, lim.FormatDegMin())
+				"обычно не более 0°30′."), ax.name, lim.FormatDegMin())
 		}
 		if lim := ax.spec.MaxCrossCaster; lim != nil && lim.Deg() > 2.5 {
 			add(i18n.T("%s: допустимая разница кастера по бортам %s — это очень много."),
@@ -129,7 +129,7 @@ func Sanity(s Spec) []string {
 func checkRange(add func(string, ...any), axle, what string, r align.Range, lo, hi, maxWidth float64) {
 	if r.Min.Deg() < lo || r.Max.Deg() > hi {
 		add(i18n.T("%s: %s %s … %s выходит за обычные для дорожных автомобилей пределы (%.0f° … %.0f°). "+
-			"Проверьте знак и единицы: минуты — это не десятые доли градуса (0°30' = 0,5°)."),
+			"Проверьте знак и единицы: минуты — это не десятые доли градуса (0°30′ = 0,5°)."),
 			axle, what, r.Min.FormatDegMin(), r.Max.FormatDegMin(), lo, hi)
 	}
 	if w := r.Max.Deg() - r.Min.Deg(); w > maxWidth {

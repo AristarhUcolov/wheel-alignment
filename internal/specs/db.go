@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/AristarhUcolov/wheel-alignment/internal/desktop"
 	"github.com/AristarhUcolov/wheel-alignment/internal/i18n"
 )
 
@@ -31,6 +32,13 @@ type DB struct {
 	userDir string
 	local   map[string]bool
 
+	// covered holds the entries that ship with the program and that an own
+	// entry of the same id has replaced: deleting the own one brings the
+	// original back. files says which file in userDir an own entry was read
+	// from — a file sent by a friend is not named after the entry in it.
+	covered map[string]Spec
+	files   map[string]string
+
 	// LoadErrors records entries that were rejected during loading. They are
 	// surfaced in the UI rather than swallowed: a spec file that fails
 	// validation is a spec somebody expected to be able to use.
@@ -41,12 +49,12 @@ type DB struct {
 // files. Extra directories let a workshop or a club keep its own verified data
 // without waiting for it to be merged upstream.
 func Load(extraDirs ...fs.FS) (*DB, error) {
-	db := &DB{byID: map[string]int{}, local: map[string]bool{}}
-	if err := db.addFS(builtin, i18n.T("встроенная база"), false); err != nil {
+	db := &DB{byID: map[string]int{}, local: map[string]bool{}, covered: map[string]Spec{}, files: map[string]string{}}
+	if err := db.addFS(builtin, i18n.T("встроенная база"), kindBuiltin); err != nil {
 		return nil, err
 	}
 	for i, f := range extraDirs {
-		if err := db.addFS(f, i18n.F("дополнительный каталог %d", i+1), false); err != nil {
+		if err := db.addFS(f, i18n.F("дополнительный каталог %d", i+1), kindAdded); err != nil {
 			return nil, err
 		}
 	}
@@ -70,7 +78,7 @@ func LoadWithUser(userDir string, extraDirs ...fs.FS) (*DB, error) {
 		return nil, fmt.Errorf(i18n.T("не удалось создать каталог пользовательских данных: %w"), err)
 	}
 	db.userDir = userDir
-	if err := db.addFS(os.DirFS(userDir), i18n.T("ваши данные"), true); err != nil {
+	if err := db.addFS(os.DirFS(userDir), i18n.T("ваши данные"), kindOwn); err != nil {
 		return nil, err
 	}
 	db.finish()
@@ -94,18 +102,44 @@ func (d *DB) finish() {
 	}
 }
 
-func (d *DB) addFS(f fs.FS, label string, local bool) error {
+// fileKind is whose files addFS is reading.
+type fileKind int
+
+const (
+	kindBuiltin fileKind = iota // ship with the program: a fault is a fault of the build
+	kindAdded                   // a workshop's or a club's own directory
+	kindOwn                     // the owner's entries
+)
+
+// addFS reads every JSON file of a directory. A file that cannot be read is
+// fatal only in the data that ships with the program. Anywhere else it is
+// reported and skipped: a file cut short by a power failure must not keep the
+// program — and every other entry — from the person who needs it.
+func (d *DB) addFS(f fs.FS, label string, kind fileKind) error {
 	return fs.WalkDir(f, ".", func(path string, de fs.DirEntry, err error) error {
-		if err != nil || de.IsDir() || !strings.HasSuffix(path, ".json") {
-			return err
+		skip := func(err error) error {
+			if kind == kindBuiltin {
+				return fmt.Errorf("%s: %s: %w", label, path, err)
+			}
+			d.LoadErrors = append(d.LoadErrors, fmt.Sprintf("%s: %s: %v", label, path, err))
+			if de != nil && de.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if err != nil {
+			return skip(err)
+		}
+		if de.IsDir() || !strings.HasSuffix(path, ".json") {
+			return nil
 		}
 		b, err := fs.ReadFile(f, path)
 		if err != nil {
-			return fmt.Errorf("%s: %s: %w", label, path, err)
+			return skip(err)
 		}
 		var file specFile
 		if err := json.Unmarshal(b, &file); err != nil {
-			return fmt.Errorf("%s: %s: %w", label, path, err)
+			return skip(err)
 		}
 		for _, s := range file.Specs {
 			if err := s.Validate(); err != nil {
@@ -113,20 +147,27 @@ func (d *DB) addFS(f fs.FS, label string, local bool) error {
 				continue
 			}
 			s.Resolve()
+			own := kind == kindOwn
 			if i, dup := d.byID[s.ID]; dup {
 				// Keep the better-sourced of two entries with the same id —
 				// except that the owner's own entry always wins: it is what
 				// they read in their own manual.
-				if local || s.Source.Kind.Trust() > d.specs[i].Source.Kind.Trust() {
+				if own || s.Source.Kind.Trust() > d.specs[i].Source.Kind.Trust() {
+					if own && !d.local[s.ID] {
+						d.covered[s.ID] = d.specs[i]
+					}
 					d.specs[i] = s
-					d.local[s.ID] = local
+					d.local[s.ID] = own
 				}
-				continue
+			} else {
+				d.byID[s.ID] = len(d.specs)
+				d.specs = append(d.specs, s)
+				if own {
+					d.local[s.ID] = true
+				}
 			}
-			d.byID[s.ID] = len(d.specs)
-			d.specs = append(d.specs, s)
-			if local {
-				d.local[s.ID] = true
+			if own {
+				d.files[s.ID] = path
 			}
 		}
 		return nil
@@ -221,18 +262,23 @@ func (d *DB) Save(s Spec) error {
 		return err
 	}
 	b = append(b, '\n')
-	name := filepath.Join(d.userDir, safeFileName(s.ID)+".json")
-	tmp := name + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, name); err != nil {
+	file := safeFileName(s.ID) + ".json"
+	if err := desktop.WriteFile(filepath.Join(d.userDir, file), b, 0o644); err != nil {
 		return err
 	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// The entry may have come from a file with another name; left there, its
+	// old figures would be read back over the new ones on the next start.
+	if old := d.files[s.ID]; old != "" && old != file {
+		_ = d.dropFromFile(old, s.ID)
+	}
+	d.files[s.ID] = file
 	if i, ok := d.byID[s.ID]; ok {
+		if !d.local[s.ID] {
+			d.covered[s.ID] = d.specs[i]
+		}
 		d.specs[i] = s
 	} else {
 		d.specs = append(d.specs, s)
@@ -243,23 +289,77 @@ func (d *DB) Save(s Spec) error {
 }
 
 // Delete removes one of the owner's own entries. Built-in entries cannot be
-// deleted; an own entry that shadowed a built-in one uncovers it again on the
-// next start.
+// deleted; an own entry that replaced a built-in one uncovers it again.
 func (d *DB) Delete(id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.local[id] {
 		return errors.New(i18n.T("удалить можно только свои записи"))
 	}
-	err := os.Remove(filepath.Join(d.userDir, safeFileName(id)+".json"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	file := d.files[id]
+	if file == "" {
+		file = safeFileName(id) + ".json"
+	}
+	if err := d.dropFromFile(file, id); err != nil {
 		return err
 	}
-	i := d.byID[id]
-	d.specs = append(d.specs[:i], d.specs[i+1:]...)
+	delete(d.files, id)
 	delete(d.local, id)
+	i := d.byID[id]
+	if s, ok := d.covered[id]; ok {
+		d.specs[i] = s
+		delete(d.covered, id)
+	} else {
+		d.specs = append(d.specs[:i], d.specs[i+1:]...)
+	}
 	d.sort()
 	return nil
+}
+
+// dropFromFile takes one entry out of a file in the owner's directory, and
+// removes the file when nothing else is in it. A file it cannot make sense of —
+// somebody has been editing it since the start — stays as it is.
+func (d *DB) dropFromFile(file, id string) error {
+	path := filepath.Join(d.userDir, filepath.FromSlash(file))
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage // whatever else is in it stays there
+	var list []json.RawMessage
+	err = json.Unmarshal(b, &all)
+	if err == nil && all["specs"] != nil {
+		err = json.Unmarshal(all["specs"], &list)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var keep []json.RawMessage
+	for _, raw := range list {
+		var head struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &head) != nil || head.ID != id {
+			keep = append(keep, raw)
+		}
+	}
+	if len(keep) == len(list) && len(list) > 0 {
+		return nil // it is not in there any more
+	}
+	if len(keep) == 0 {
+		return os.Remove(path)
+	}
+	if all["specs"], err = json.Marshal(keep); err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return err
+	}
+	return desktop.WriteFile(path, append(out, '\n'), 0o644)
 }
 
 // safeFileName keeps an id usable as a file name on every OS.

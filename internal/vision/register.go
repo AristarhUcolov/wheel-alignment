@@ -57,7 +57,7 @@ type RegisteredWheel struct {
 // The wheel is turned between frames exactly as for the camber measurement; what
 // is new is that every pose is referred to the floor board before the axis is
 // fitted, so the camera is free to move.
-func RegisterWheel(cam Camera, wheelTarget, refTarget Target, imgs []*Gray, opt DetectOptions) (RegisteredWheel, error) {
+func RegisterWheel(cam Camera, wheelTarget, refTarget Target, pics Pictures, opt DetectOptions) (RegisteredWheel, error) {
 	if err := wheelTarget.Validate(); err != nil {
 		return RegisteredWheel{}, fmt.Errorf(i18n.T("мишень на колесе: %w"), err)
 	}
@@ -76,8 +76,14 @@ func RegisterWheel(cam Camera, wheelTarget, refTarget Target, imgs []*Gray, opt 
 	var normals []geom.Vec3
 	targets := []Target{wheelTarget, refTarget}
 
-	for i, img := range imgs {
-		fr := FrameResult{Index: i}
+	for i, name := range pics.Names {
+		fr := FrameResult{Index: i, Name: name}
+		img, err := pics.Load(i)
+		if err != nil {
+			fr.Error = err.Error()
+			res.Frames = append(res.Frames, fr)
+			continue
+		}
 		dets, errs := DetectBoards(img, targets, opt)
 
 		switch {
@@ -120,7 +126,7 @@ func RegisterWheel(cam Camera, wheelTarget, refTarget Target, imgs []*Gray, opt 
 	res.Used = len(poses)
 	if len(poses) < 3 {
 		return res, fmt.Errorf(i18n.T("%w: годных кадров %d из %d — нужно минимум 3, где видны обе мишени и колесо провёрнуто между ними"),
-			ErrTooFewViews, len(poses), len(imgs))
+			ErrTooFewViews, len(poses), len(pics.Names))
 	}
 
 	fit, err := geom.FitRotationAxis(poses)

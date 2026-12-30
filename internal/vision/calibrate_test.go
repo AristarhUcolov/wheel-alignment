@@ -239,7 +239,7 @@ func TestCalibrateFromImages(t *testing.T) {
 		imgs = append(imgs, renderBoard(truth, tg, p, 3, 0.004, rng))
 	}
 
-	res, err := vision.CalibrateFromImages(tg, imgs, nil, vision.CalibrateOptions{})
+	res, err := vision.CalibrateFromImages(tg, vision.Loaded(imgs...), vision.CalibrateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

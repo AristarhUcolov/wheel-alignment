@@ -99,6 +99,10 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lang": string(i18n.Current()), "ui": ui})
 }
 
+// AppName is how this program's interface names itself, to tell it from
+// whatever else may answer on its port.
+const AppName = "wheelalign"
+
 // about is what the "About" section shows.
 func (s *Server) about(w http.ResponseWriter, r *http.Request) {
 	v := s.version
@@ -110,13 +114,36 @@ func (s *Server) about(w http.ResponseWriter, r *http.Request) {
 	for _, m := range makes {
 		entries += m.Count
 	}
+	engine := ""
+	m := s.browser.Load()
+	if m != nil {
+		engine = m.engine
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"app":      AppName,
 		"version":  v,
 		"data_dir": s.dataPath,
 		"vehicles": entries,
 		"makes":    len(makes),
 		"platform": runtime.GOOS + "/" + runtime.GOARCH,
+		// In a browser; if not by choice, what is wrong with the window's
+		// engine.
+		"browser": m != nil,
+		"engine":  engine,
 	})
+}
+
+// openFolder shows a folder in the file manager; a variable for the tests.
+var openFolder = desktop.OpenFolder
+
+// showData opens the folder with the person's own data: it is what one copies
+// to keep and where the log is, and by its address few would find it.
+func (s *Server) showData(w http.ResponseWriter, r *http.Request) {
+	if err := openFolder(s.dataPath); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // makeInfo is a make for browsing, with its region's name.
