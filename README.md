@@ -11,7 +11,7 @@
 Свободная программа, чтобы сделать сход-развал **самому**: развал, схождение,
 кастер, угол тяги — с экраном в реальном времени, как у профессионального
 стенда, пошаговой инструкцией и советами под конструкцию именно вашей подвески.
-Шкворневой или на шаровых опорах, легковой, грузовой или автобус.
+Шкворни или шаровые опоры, легковая машина, грузовик, автобус или прицеп.
 
 Одна программа, без установки и без интернета — на любом ноутбуке в гараже.
 Интерфейс на русском и английском: переключатель **RU / EN** в верхнем углу.
@@ -50,7 +50,12 @@
 экране регулировки — запустится учебная машина, на которой можно освоить всё,
 не залезая под настоящую. **F1** — подробная инструкция.
 
+Windows может предупредить: «Система Windows защитила ваш компьютер». Так она
+встречает любую программу без платной подписи издателя. Нажмите «Подробнее» →
+«Выполнить в любом случае». Собирает файл сам GitHub из открытого кода.
+
 **Linux, macOS:** файл для вашей системы там же; интерфейс откроется в браузере.
+Файл сначала сделайте исполняемым: `chmod +x wheelalign-…`.
 
 **Из исходников** (нужен [Go](https://go.dev/dl/) 1.26):
 
@@ -63,8 +68,9 @@ go run ./cmd/wheelalign
 go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 ```
 
-Ваши данные — свои допуски, калибровки телефонов, выбранный язык — хранятся в
-профиле (`%APPDATA%\wheelalign` в Windows) и переживают обновления программы.
+Ваши данные — журнал машин, свои допуски, калибровки телефонов, настройки —
+хранятся в профиле (`%APPDATA%\wheelalign` в Windows) и переживают обновления
+программы.
 
 **Как пользоваться — по шагам:** [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -93,8 +99,10 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
   «¼» — программа узнает, сколько даёт оборот на вашей машине, и дальше
   подскажет: «до номинала ≈ 1¾ оборота — в ту же сторону».
 
-Снимки «до» и «после» (**F5**) складываются в протокол (**F6**), который можно
-распечатать или сохранить в PDF.
+Снимки «до» и «после» (**F5**) складываются в протокол (**F6**): его можно
+распечатать, сохранить в PDF или скопировать текстом — для мессенджера. А каждая
+измеренная машина сама остаётся в **журнале**: найдите её по номеру, напечатайте
+протокол ещё раз или нажмите «Измерить снова».
 
 ---
 
@@ -102,19 +110,25 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 
 | Способ | Что нужно | Что даёт |
 |---|---|---|
-| **Струна и угломер** | Леска, рулетка, угломер | Развал, схождение, угол тяги; с поворотными кругами — кастер |
-| **Телефон на колесе** | Любой смартфон с браузером | Развал в реальном времени по Wi-Fi; кастер по гироскопу |
+| **Руками** | Угломер или отвес с линейкой; рулетка с мелом или леска | Развал и схождение; по струнам — ещё и угол тяги, с поворотными кругами — кастер |
+| **Телефон на колесе** | Любой смартфон: на Android — Firefox, на iPhone — Safari | Развал в реальном времени по Wi-Fi; кастер по гироскопу |
 | **Камера и мишени** | Фотоаппарат или телефон, распечатанные мишени | Развал, схождение, угол тяги — по серии снимков |
 | **Живой режим камерой** | Телефон на штативе, мишени — печатает сама программа | Развал и схождение вживую, 3–4 раза в секунду, пока крутите тягу; кастер и поперечный наклон оси — поворотом руля |
+| **Распечатка со стенда** | Лист, который дали на СТО | Объяснит числа, сверит с допусками и скажет, что крутить |
 | **Свой датчик** | ESP32, лазерный указатель — что угодно с JSON | Что умеет датчик — [протокол](docs/SENSORS.md) |
 
-Способы сочетаются: развал и кастер телефоном, схождение струной — программа
-сведёт всё на одном экране.
+Способы сочетаются: развал и кастер телефоном, схождение рулеткой или струной —
+программа сведёт всё на одном экране. Есть только рулетка, линейка, мел и нитка с
+гайкой? Этого хватит на развал и суммарное схождение. Мерить всю машину не
+обязательно: можно одну переднюю ось — после замены наконечника, например, — одну
+заднюю или прицеп.
+
+![Способы замера](docs/img/measure.png)
 
 Приложенный к ободу телефон **схождение не меряет**: схождение — поворот колеса
 вокруг вертикали, а акселерометр чувствует только наклон; гироскоп поворот
-чувствует, но за минуту накапливает ошибку больше всего допуска. Схождение даёт
-струна — или тот же телефон, поставленный на штатив как камера в [живом
+чувствует, но за минуту накапливает ошибку больше всего допуска. Схождение дают
+рулетка и струна — или тот же телефон, поставленный на штатив как камера в [живом
 режиме](docs/OPTICAL.md#живой-режим-телефон-как-камера).
 
 ### Телефон как датчик
@@ -129,8 +143,14 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 помня своё колесо и калибровку.
 
 На телефоне три вкладки — **Развал**, **Кастер**, **Схождение**: сразу видно,
-что телефон меряет сам, а для чего нужна струна или камера. Колесо выбирается
-кнопкой, стоящей там же, где колесо у машины.
+что телефон меряет сам, а для чего нужна рулетка, струна или камера. Колесо
+выбирается кнопкой, стоящей там же, где колесо у машины.
+
+**Один телефон — вся машина.** Нажмите **«Обойти все колёса»**: телефон называет
+колесо, вы прижимаете его к планке, он сам дожидается, пока показания успокоятся,
+записывает развал, подаёт сигнал и называет следующее. Прокатите машину на
+пол-оборота колеса и пройдите **«Второй круг»** — биение дисков уйдёт у всех
+колёс сразу. К компьютеру подходить не нужно.
 
 Телефон **без калибровки** врёт на 0,5–2°: смещение нуля акселерометра больше
 любого заводского допуска. Поэтому две однократные калибровки — на столе
@@ -139,12 +159,19 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 чувствительность осей. Проверено на физической модели телефона со всеми этими
 недостатками: ошибка развала — **0,02° СКО, 0,05° в худшем случае**.
 
+**На Android — Firefox, на iPhone — Safari.** Chrome и браузеры на его основе
+округляют датчик наклона до 0,1 м/с²: так [стандарт
+W3C](https://www.w3.org/TR/orientation-event/) защищает от слежки. Это ступеньки
+по 0,6°, и ошибка развала доходит до 0,5°, кастера — до 1°. Страница телефона
+сама замечает округление по числам и одной кнопкой открывает себя в Firefox;
+грубые показания помечены «≈» на всех экранах, а в отчёте о них сказано.
+
 **Кастер телефоном**: колёса на поворотных кругах, телефон ведёт по шагам
 «прямо → руль влево → руль вправо» со шкалой, показывающей, докуда повернуть,
 угол поворота меряет гироскоп (его собственный уход измеряется в положении
-«прямо» и вычитается). Ровно 20° выдерживать не нужно: программа решает задачу
-точно при любых двух углах поворота. Старые телефоны, где браузер отдаёт
-гироскоп в радианах (Chrome на Android до версии 66), программа распознаёт сама.
+«прямо» и вычитается; прервалась связь посреди поворота — телефон скажет и начнёт
+заново, а не выдаст неверный угол). Ровно 20° выдерживать не нужно: программа решает
+задачу точно при любых двух углах поворота.
 
 **Проверка точности**: телефон снова переворачивают на столе и на планке, а
 программа сверяет показания с калибровкой — «ноль» и «крепление», с допуском
@@ -185,17 +212,37 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 
 - **Приветствие при первом запуске**: язык, тема и размер — и сразу подсказка,
   с чего начать и чем мерить. Пропустить можно одной клавишей.
-- **Работа не теряется.** Машина, введённые числа, снимки «до» и «после»,
-  отметки подготовки и госномер хранятся программой: закрыли, открыли завтра —
-  всё на месте. Следующая машина — кнопкой **«Новый автомобиль»**.
-- **Подсказка «что дальше»** на экране регулировки: снимок «до», затем угол,
-  который крутить сейчас, — в правильном порядке и с тем, сколько осталось до
-  допуска, — потом снимок «после» и протокол. Порядок помнить не нужно.
+- **Работа не теряется.** Машина, введённые числа, развал, записанный телефоном,
+  снимки «до» и «после», отметки подготовки и госномер хранятся программой:
+  закрыли, открыли завтра — всё на месте. Следующая машина — кнопкой **«Новый
+  автомобиль»**, а прежняя остаётся в **журнале**.
+- **Подсказка «что дальше»** на экране регулировки: что ещё не измерено, снимок
+  «до», затем угол, который крутить сейчас, — в правильном порядке и с тем,
+  сколько осталось до допуска, — потом снимок «после» и протокол. Порядок помнить
+  не нужно.
 - **Телефон в один щелчок**: кнопка «Телефон» вверху сразу показывает QR-код.
 - **Рисунки к каждому шагу**: как выровнять площадку гидроуровнем, приложить
-  планку к ободу, натянуть струны, зажать педаль, куда повернуть руль для
-  кастера и куда крутить рулевую тягу — у пунктов подготовки кнопка «Как это
-  выглядит», в панели угла и в инструкции. Схемы берут цвета темы.
+  планку к ободу, повесить отвес, измерить рулеткой, натянуть струны, зажать
+  педаль, куда повернуть руль для кастера и куда крутить рулевую тягу — у пунктов
+  подготовки кнопка «Как это выглядит», при замере, в панели угла и в инструкции.
+  Схемы берут цвета темы.
+- **Три темы**: тёмная, как экран стенда; светлая — для яркого гаража и солнца;
+  высокий контраст — для слабого зрения. **Крупный и очень крупный** размер
+  увеличивает весь интерфейс.
+- **Цвет — не единственный сигнал.** Рядом с цветом всегда знак: ✓ в допуске,
+  ! у границы, ✕ вне допуска — и на экране, и на чёрно-белой печати. Для
+  дальтонизма — палитра «синий и оранжевый» вместо «зелёного и красного».
+- **Регулировка на слух** (F7, F8): выберите угол — программа пищит, тем чаще,
+  чем ближе он к допуску, звенит, когда вошёл в допуск, и может читать значение
+  голосом Windows. Экрана из-под машины не видно — а слышно всё.
+- **Без мыши**: всё делается с клавиатуры — Tab, Enter, Esc и F-клавиши, с
+  видимой рамкой фокуса. Экранный диктор читает показания и итог.
+- **Марки по регионам**: не знаете, как пишется название, — выберите марку из
+  списка «СССР и Россия · Европа · США · Азия»; недавние машины — сверху.
+
+Все настройки хранятся программой в её файле настроек и переживают обновление.
+
+![Светлая тема](docs/img/live-light.png)
 
 ### Как у профессионалов
 
@@ -213,24 +260,11 @@ go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
   схождение поделено между колёсами неровно.
 - **Контрольная поездка** по методике Hyundai: увод на метр дольше 6 с при
   64 км/ч — норма; итог попадает в протокол.
-- **Три темы**: тёмная, как экран стенда; светлая — для яркого гаража и солнца;
-  высокий контраст — для слабого зрения. **Крупный и очень крупный** размер
-  увеличивает весь интерфейс.
-- **Цвет — не единственный сигнал.** Рядом с цветом всегда знак: ✓ в допуске,
-  ! у границы, ✕ вне допуска — и на экране, и на чёрно-белой печати. Для
-  дальтонизма — палитра «синий и оранжевый» вместо «зелёного и красного».
-- **Регулировка на слух** (F7, F8): выберите угол — программа пищит, тем чаще,
-  чем ближе он к допуску, звенит, когда вошёл в допуск, и может читать значение
-  голосом Windows. Экрана из-под машины не видно — а слышно всё.
-- **Без мыши**: всё делается с клавиатуры — Tab, Enter, Esc и F-клавиши, с
-  видимой рамкой фокуса. Экранный диктор читает показания и итог.
-- **Марки по регионам**: не знаете, как пишется название, — выберите марку из
-  списка «СССР и Россия · Европа · США · Азия»; недавние машины — сверху.
-- **Мастерская в протоколе**: название, адрес и исполнитель — в шапке отчёта.
-
-Все настройки хранятся программой в её файле настроек и переживают обновление.
-
-![Светлая тема](docs/img/live-light.png)
+- **Грузовики и прицепы**: размеры шин как на боковине («8.25R20», «240R508»),
+  замер одной оси и проверка, параллельны ли соседние оси тележки, — допуски из
+  бюллетеней Western Star и Mack, тоже опубликованных NHTSA.
+- **Протокол**: «до» и «после», допуски, условия замера и сведения о машине; в
+  шапке — название и адрес вашей мастерской и исполнитель.
 
 ---
 
@@ -342,14 +376,14 @@ Chevrolet Niva, «Москвич-2141», Kia Rio III (UB) и Rio IV (росси�
 ```
 cmd/wheelalign/        точка входа: окно (WebView2) или браузер, профиль пользователя
 internal/align/        углы, знаки, системы отсчёта, сборка протокола
-internal/measure/      замеры → углы: струна, угломер, поворот колеса (кастер), оптика
+internal/measure/      замеры → углы: струна, рулетка, отвес, угломер, поворот колеса (кастер), оптика
 internal/live/         реальное время: сглаживание, «успокоилось», кадры экрана, учебная машина
 internal/phone/        телефон как датчик: калибровка, развал, кастер по гироскопу, HTTPS в сети
 internal/suspension/   типы подвески: как узнать, что и чем регулируется, что проверить
 internal/specs/        база автомобилей (файл на марку), происхождение данных, свои допуски
 internal/vision/       камера, мишени, PnP, калибровка, связывание колёс
 internal/i18n/         русский и английский: ключ — русская строка, тест ловит непереведённое
-internal/desktop/      язык системы, настройки, открытие ссылок в браузере
+internal/desktop/      язык системы, настройки, надёжная запись файлов, открытие ссылок в браузере
 internal/geom, numeric линейная алгебра, МНК, Левенберг–Марквардт
 internal/server/       HTTP API и интерфейс (встроен в программу)
 ```
@@ -366,8 +400,8 @@ internal/server/       HTTP API и интерфейс (встроен в про�
 - [**Инструкция: как пользоваться программой**](docs/GUIDE.md) — от установки
   до протокола, каждый экран и способ замера, типичные неполадки.
 - [Полная процедура для гаража](docs/PROCEDURE.md) — инструмент, площадка,
-  замеры струной, угломером и телефоном, порядок регулировки, шкворневые
-  подвески и грузовики, точность, безопасность.
+  замеры рулеткой, струной, отвесом, угломером и телефоном, порядок регулировки,
+  шкворневые подвески, грузовики и прицепы, точность, безопасность.
 - [Свой датчик: открытый протокол](docs/SENSORS.md).
 - [Оптический режим: как это устроено](docs/OPTICAL.md).
 - [Как внести допуски в базу](docs/CONTRIBUTING-SPECS.md).
@@ -405,7 +439,8 @@ internal/server/       HTTP API и интерфейс (встроен в про�
 1. **Проверенные допуски** — инструменты готовы, нужны люди с руководствами по
    ремонту. Это самое ценное, что можно сделать для проекта.
 2. Проверка на реальных автомобилях против профессионального стенда.
-3. Многоосные грузовики: параллельность мостов задней тележки.
+3. Многоосные грузовики: углы всех осей в одном замере. Параллельность соседних
+   осей проверяется уже сейчас.
 4. Приложение для телефона, работающее и без компьютера.
 
 ---
@@ -440,8 +475,8 @@ internal/server/       HTTP API и интерфейс (встроен в про�
 
 Free software to do a wheel alignment **yourself**: camber, toe, caster, thrust
 angle — with a real-time screen like a professional aligner's, a step-by-step
-guide and advice for the design of your particular suspension. Kingpin or ball
-joint, car, truck or bus.
+guide and advice for the design of your particular suspension. Kingpins or ball
+joints; a car, a truck, a bus or a trailer.
 
 One program, no installation and no internet needed — on any laptop in the
 garage. The interface is in Russian and English: the **RU / EN** switch in the
@@ -481,8 +516,12 @@ run it. The program opens full screen in a window of its own. Press **F9** on
 the adjustment screen to start a training car and learn everything without
 crawling under a real one. **F1** opens the detailed guide.
 
+Windows may warn: “Windows protected your PC”. That is how it greets any program
+without a paid publisher's signature. Press “More info” → “Run anyway”. The file
+is built by GitHub itself from the open source code.
+
 **Linux, macOS:** the file for your system is on the same page; the interface
-opens in the browser.
+opens in the browser. Make the file executable first: `chmod +x wheelalign-…`.
 
 **From source** (needs [Go](https://go.dev/dl/) 1.26):
 
@@ -495,9 +534,9 @@ go run ./cmd/wheelalign
 go build -ldflags "-H=windowsgui" -o wheelalign.exe ./cmd/wheelalign
 ```
 
-Your data — your own specifications, phone calibrations, the chosen language —
-is kept in your profile (`%APPDATA%\wheelalign` on Windows) and survives
-program updates.
+Your data — the journal of vehicles, your own specifications, phone calibrations,
+settings — is kept in your profile (`%APPDATA%\wheelalign` on Windows) and
+survives program updates.
 
 **How to use it, step by step:** [docs/GUIDE.md](docs/GUIDE.md#eng).
 
@@ -513,6 +552,8 @@ tie rod; the arc scales over the wheels are like those on factory rigs. In the
 middle: total toe, the left–right camber and caster differences, the thrust
 angle.
 
+![The front axle, large](docs/img/live-front-en.png)
+
 **F3 / F4 — the front or rear axle full screen**, readable from under the car.
 
 Tap any angle and a panel opens on the right with:
@@ -526,8 +567,10 @@ Tap any angle and a panel opens on the right with:
   “¼” — the program learns what one turn does on your car and from then on
   tells you: “to nominal ≈ 1¾ turns — the same way”.
 
-The “before” and “after” snapshots (**F5**) make up a report (**F6**) that can
-be printed or saved as PDF.
+The “before” and “after” snapshots (**F5**) make up a report (**F6**): print it,
+save it as PDF or copy it as text for a messenger. And every car you measure stays
+in the **journal** by itself: find it by its plate number, print the report again or
+press “Measure again”.
 
 ---
 
@@ -535,19 +578,25 @@ be printed or saved as PDF.
 
 | Method | What you need | What it gives |
 |---|---|---|
-| **Strings and inclinometer** | Fishing line, tape measure, inclinometer | Camber, toe, thrust angle; with turn plates — caster |
-| **Phone on the wheel** | Any smartphone with a browser | Live camber over Wi-Fi; caster with the gyroscope |
+| **By hand** | An inclinometer, or a plumb line and a ruler; a tape measure and chalk, or fishing line | Camber and toe; with strings the thrust angle too, with turn plates — caster |
+| **Phone on the wheel** | Any smartphone: Firefox on Android, Safari on an iPhone | Live camber over Wi-Fi; caster with the gyroscope |
 | **Camera and targets** | A camera or phone, printed targets | Camber, toe, thrust angle — from a photo series |
 | **Live camera mode** | A phone on a tripod, targets printed by the program itself | Live camber and toe, 3–4 times a second while you turn the tie rod; caster and steering axis inclination by steering |
+| **Alignment printout** | The sheet a workshop gave you | Explains the figures, checks them against the spec and says what to turn |
 | **Your own sensor** | ESP32, a laser pointer — anything that sends JSON | Whatever the sensor measures — [protocol](docs/SENSORS.md#eng) |
 
-The methods combine: camber and caster by phone, toe by string — the program
-brings it all together on one screen.
+The methods combine: camber and caster by phone, toe by tape or string — the
+program brings it all together on one screen. Nothing but a tape measure, a ruler,
+chalk and a string with a nut on it? That is enough for camber and total toe. You
+need not measure the whole car: the front axle alone will do — after changing a tie
+rod end, say — or the rear one, or a trailer.
+
+![Ways to measure](docs/img/measure-en.png)
 
 A phone held to the rim **does not measure toe**: toe is a rotation about the
 vertical, and the accelerometer senses only tilt; the gyroscope senses the
 rotation but drifts by more than the whole tolerance within a minute. Toe comes
-from the string — or from the same phone on a tripod as a camera in [live
+from a tape or strings — or from the same phone on a tripod as a camera in [live
 mode](docs/OPTICAL.md#live-mode-the-phone-as-a-camera).
 
 ### The phone as a sensor
@@ -562,8 +611,14 @@ after a restart the address is the same, and a phone with the page open
 reconnects by itself, keeping its wheel and calibration.
 
 The phone page has three tabs — **Camber**, **Caster**, **Toe** — so you see at
-once what the phone measures itself and what needs a string or a camera. You
-pick the wheel with a button placed where that wheel is on the car.
+once what the phone measures itself and what needs a tape, a string or a camera.
+You pick the wheel with a button placed where that wheel is on the car.
+
+**One phone, the whole car.** Press **"Go round all the wheels"**: the phone names a
+wheel, you hold it against the bar, it waits for the reading to settle, records
+camber, gives a signal and names the next one. Roll the car half a wheel turn and do
+the **"Second lap"** — rim runout goes from all the wheels at once. No need to walk
+back to the computer.
 
 **Uncalibrated**, a phone is off by 0.5–2°: its accelerometer's zero offset is
 larger than any factory tolerance. Hence two one-time calibrations — on a table
@@ -572,13 +627,20 @@ removes the zero offset, the second the tilt from the camera bump and the axes'
 cross-sensitivity. Tested on a physical model of a phone with all these flaws:
 camber error **0.02° RMS, 0.05° worst case**.
 
+**Firefox on Android, Safari on an iPhone.** Chrome and the browsers based on it
+round the tilt sensor to 0.1 m/s²: that is how the [W3C
+standard](https://www.w3.org/TR/orientation-event/) protects against tracking. It
+makes steps of 0.6°, and camber comes out wrong by up to 0.5°, caster by up to 1°.
+The phone page notices the rounding from the figures themselves and opens itself in
+Firefox at one tap; rough readings carry a "≈" on every screen, and the report
+mentions them.
+
 **Caster by phone**: wheels on turn plates, the phone guides you step by step
 "straight → steering wheel left → steering wheel right" with a scale showing how
 far to turn, the steering angle is measured by the gyroscope (its own drift is
-measured in the "straight" position and subtracted). There is no need to hold
+measured in the "straight" position and subtracted; if the connection breaks in the
+middle of a turn, the phone says so and starts again rather than give a wrong angle). There is no need to hold
 exactly 20°: the program solves the problem exactly for any two steering angles.
-Older phones whose browser gives the gyroscope in radians (Chrome on Android
-before version 66) are recognised automatically.
 
 **Accuracy check**: the phone is turned over on the table and on the bar again,
 and the program compares the readings with the calibration — "zero" and
@@ -620,36 +682,22 @@ Anyone should be able to use the program — someone who has never heard the wor
 
 - **A welcome on first start**: language, theme and size, then where to begin
   and what to measure with. One key skips it.
-- **Nothing gets lost.** The vehicle, the figures typed in, the before and after
-  snapshots, the checklist and the plate number are kept by the program: close
-  it, open it tomorrow — everything is there. The next car starts with
-  **"New vehicle"**.
-- **A "what next" line** on the adjustment screen: the "before" snapshot, then
-  the angle to turn now — in the right order and with how far it is from the
-  spec — then the "after" snapshot and the report. No order to remember.
+- **Nothing gets lost.** The vehicle, the figures typed in, the camber recorded by
+  the phone, the before and after snapshots, the checklist and the plate number are
+  kept by the program: close it, open it tomorrow — everything is there. The next
+  car starts with **"New vehicle"**, and the previous one stays in the **journal**.
+- **A "what next" line** on the adjustment screen: what is not measured yet, the
+  "before" snapshot, then the angle to turn now — in the right order and with how
+  far it is from the spec — then the "after" snapshot and the report. No order to
+  remember.
 - **A phone in one click**: the "Phone" button at the top shows the QR code at
   once.
 - **A picture for every step**: levelling the floor with a water level, holding
-  the bar on the rim, running the strings, the brake pedal depressor, which way
-  to steer for caster and which way to turn the tie rod — a "What it looks
-  like" button on the preparation items, in the angle panel and in the guide.
-  The diagrams follow the theme's colours.
-
-### Like the professionals
-
-The order and the checks come from open factory procedures — Hyundai bulletin
-20-SS-001H (published by NHTSA) and Tesla's alignment procedure — and ASE study
-material; the sources are listed in the guide, "Where the method comes from".
-
-- **Pre-alignment inspection**: matching tyres on an axle, tyre wear with
-  pictures and causes (after MOOG), ride height, wheel and steering linkage play.
-- **Diagnosis**: a "what is bent" table from SAI and the included angle, an SAI
-  difference over 1° between sides, steering lock angles at 20° — a bent
-  steering arm shows even when toe is in spec.
-- **A straight steering wheel**: the toe panel tells which way the steering
-  wheel will point if the toe is split unevenly between the wheels.
-- **Road test** after Hyundai's procedure: drifting one metre in more than 6 s
-  at 64 km/h passes; the result goes into the report.
+  the bar on the rim, hanging the plumb line, measuring with a tape, running the
+  strings, the brake pedal depressor, which way to steer for caster and which way to
+  turn the tie rod — a "What it looks like" button on the preparation items, while
+  measuring, in the angle panel and in the guide. The diagrams follow the theme's
+  colours.
 - **Three themes**: dark, like an aligner's screen; light, for a bright garage
   and sunlight; high contrast, for low vision. **Large and extra large** sizes
   enlarge the whole interface.
@@ -666,13 +714,33 @@ material; the sources are listed in the guide, "Where the method comes from".
   the result.
 - **Makes by region**: not sure how a name is spelt — pick the make from "USSR
   and Russia · Europe · USA · Asia"; recent vehicles are at the top.
-- **Your workshop on the report**: name, address and who did the job in the
-  report header.
 
 The program keeps all settings in its own settings file, and they survive
 updates.
 
-![The light theme](docs/img/live-light.png)
+![The light theme](docs/img/live-light-en.png)
+
+### Like the professionals
+
+The order and the checks come from open factory procedures — Hyundai bulletin
+20-SS-001H (published by NHTSA) and Tesla's alignment procedure — and ASE study
+material; the sources are listed in the guide, "Where the method comes from".
+
+- **Pre-alignment inspection**: matching tyres on an axle, tyre wear with
+  pictures and causes (after MOOG), ride height, wheel and steering linkage play.
+- **Diagnosis**: a "what is bent" table from SAI and the included angle, an SAI
+  difference over 1° between sides, steering lock angles at 20° — a bent
+  steering arm shows even when toe is in spec.
+- **A straight steering wheel**: the toe panel tells which way the steering
+  wheel will point if the toe is split unevenly between the wheels.
+- **Road test** after Hyundai's procedure: drifting one metre in more than 6 s
+  at 64 km/h passes; the result goes into the report.
+- **Trucks and trailers**: tyre sizes as on the sidewall ("8.25R20", "240R508"),
+  measuring a single axle, and a check that the neighbouring axles of a bogie are
+  parallel — tolerances from Western Star and Mack bulletins, also published by
+  NHTSA.
+- **The report**: before and after, tolerances, measuring conditions and vehicle
+  details; in the header, your workshop's name and address and who did the job.
 
 ---
 
@@ -784,14 +852,14 @@ wheel is recognised by it. Details: [docs/OPTICAL.md](docs/OPTICAL.md#eng).
 ```
 cmd/wheelalign/        entry point: window (WebView2) or browser, user profile
 internal/align/        angles, signs, reference frames, assembling the report
-internal/measure/      readings → angles: string, inclinometer, steer sweep (caster), optics
+internal/measure/      readings → angles: string, tape, plumb line, inclinometer, steer sweep (caster), optics
 internal/live/         real time: smoothing, "settled", screen frames, training car
 internal/phone/        the phone as a sensor: calibration, camber, gyro caster, HTTPS on the LAN
 internal/suspension/   suspension types: how to tell, what adjusts with what, what to check
 internal/specs/        vehicle database (one file per make), provenance, your own entries
 internal/vision/       camera, targets, PnP, calibration, linking the wheels
 internal/i18n/         Russian and English: the Russian text is the key, a test catches gaps
-internal/desktop/      system language, settings, opening links in the browser
+internal/desktop/      system language, settings, writing files safely, opening links in the browser
 internal/geom, numeric linear algebra, least squares, Levenberg–Marquardt
 internal/server/       HTTP API and the interface (embedded in the program)
 ```
@@ -809,8 +877,8 @@ digit.
 - [**Guide: how to use the program**](docs/GUIDE.md#eng) — from installation to
   the report, every screen and measuring method, common problems.
 - [The full garage procedure](docs/PROCEDURE.md#eng) — tools, floor, measuring
-  with strings, inclinometer and phone, adjustment order, kingpin suspensions
-  and trucks, accuracy, safety.
+  with a tape, strings, a plumb line, an inclinometer and a phone, adjustment order,
+  kingpin suspensions, trucks and trailers, accuracy, safety.
 - [Your own sensor: the open protocol](docs/SENSORS.md#eng).
 - [The optical mode: how it works](docs/OPTICAL.md#eng).
 - [How to add tolerances to the database](docs/CONTRIBUTING-SPECS.md#eng).
@@ -849,7 +917,8 @@ workshop.
 1. **Verified tolerances** — the tools are ready; people with workshop manuals
    are needed. This is the most valuable thing you can do for the project.
 2. Testing on real cars against a professional aligner.
-3. Multi-axle trucks: parallelism of the rear bogie axles.
+3. Multi-axle trucks: the angles of all the axles in one measurement. Whether
+   neighbouring axles are parallel is checked already.
 4. A phone app that works without a computer.
 
 ---

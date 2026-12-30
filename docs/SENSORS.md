@@ -8,7 +8,7 @@
 HTTP-запрос: самодельная голова на ESP32 с инклинометром, лазерный указатель
 схождения со шкалой, промышленный угломер с последовательным портом и
 переходником, скрипт на Raspberry Pi. Показания сразу появляются на экране
-регулировки — вместе с телефонами, струной и камерой, по колёсам.
+регулировки — вместе с телефонами, рулеткой, струной и камерой, по колёсам.
 
 ## Куда отправлять
 
@@ -18,12 +18,13 @@ HTTP-запрос: самодельная голова на ESP32 с инкли�
 POST http://127.0.0.1:8700/api/live/sample
 ```
 
-(порт виден в строке `Интерфейс:` при запуске; при занятости 8700 программа
-берёт любой свободный).
+(если 8700 занят, программа берёт любой свободный порт — тогда точный адрес есть в
+программе, «Замер → Свой датчик», и в файле `wheelalign.log`).
 
-С другого устройства в сети — включите в программе «Замер → Телефон на
-колесе → Разрешить подключение по Wi-Fi». Появится адрес вида
-`https://192.168.0.57:8701/p/abcd1234ef`; к нему допишите `/sample`:
+С другого устройства в сети — нажмите «Телефон» вверху экрана программы или
+откройте «Замер → Телефон на колесе»: доступ по Wi-Fi включится, и рядом с
+QR-кодом появится адрес вида `https://192.168.0.57:8701/p/abcd1234ef`; к нему
+допишите `/sample`:
 
 ```
 POST https://192.168.0.57:8701/p/abcd1234ef/sample
@@ -61,8 +62,12 @@ POST https://192.168.0.57:8701/p/abcd1234ef/sample
 
 До 20 раз в секунду. Сглаживание и признак «показания устоялись» программа
 делает сама: разброс меньше 0,03° и нет тренда за последние полторы секунды.
-Если датчик замолчал больше чем на 3 секунды, его показания остаются на экране,
-но помечаются как устаревшие.
+
+Если датчик замолчал больше чем на 3 секунды — его сняли или перенесли на другое
+колесо, — программа оставляет последнее **устоявшееся** показание: это и есть
+замер, рядом написано, когда он сделан. Если показания так и не устоялись, на
+экране будет «датчик молчит», а снимок для протокола сделается с предупреждением:
+это колесо надо перемерить.
 
 ## Ответ
 
@@ -127,7 +132,7 @@ The program accepts angles from any device that can send an HTTP request: a
 home-made ESP32 head with an inclinometer, a laser toe gauge with a scale, an
 industrial inclinometer with a serial port and an adapter, a script on a
 Raspberry Pi. The readings appear on the adjustment screen at once — together
-with phones, strings and the camera, wheel by wheel.
+with phones, the tape, strings and the camera, wheel by wheel.
 
 ## Where to send
 
@@ -137,12 +142,13 @@ From the same computer:
 POST http://127.0.0.1:8700/api/live/sample
 ```
 
-(the port is shown in the `Interface:` line at start-up; if 8700 is taken, the
-program picks any free one).
+(if 8700 is taken, the program picks any free port — the exact address is then in
+the program, “Measurement → Own sensor”, and in `wheelalign.log`).
 
-From another device on the network, switch on “Measurement → Phone on the
-wheel → Allow Wi-Fi connection” in the program. An address like
-`https://192.168.0.57:8701/p/abcd1234ef` appears; add `/sample` to it:
+From another device on the network: press “Phone” at the top of the program's
+screen, or open “Measurement → Phone on the wheel”. Wi-Fi access switches on, and an
+address like `https://192.168.0.57:8701/p/abcd1234ef` appears next to the QR code;
+add `/sample` to it:
 
 ```
 POST https://192.168.0.57:8701/p/abcd1234ef/sample
@@ -179,8 +185,13 @@ The program combines everything from different sources on one screen.
 
 Up to 20 times a second. The program does the smoothing and the “readings
 settled” flag itself: scatter below 0.03° and no trend over the last second and
-a half. If a sensor falls silent for more than 3 seconds, its readings stay on
-screen but are marked as stale.
+a half.
+
+If a sensor falls silent for more than 3 seconds — it was taken off or moved to
+another wheel — the program keeps its last **settled** reading: that is the
+measurement, and the time it was taken stands next to it. If the readings never
+settled, the screen says “sensor silent”, and a snapshot for the report comes with a
+warning that this wheel must be measured again.
 
 ## Response
 

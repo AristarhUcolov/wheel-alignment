@@ -6,7 +6,7 @@
     <circle cx="160" cy="112" r="6.2" fill="#9aa8bf"/>
       <line x1="160" y1="112" x2="160" y2="54" stroke="#1c5fd6" stroke-width="3"/>
       <polygon points="160,52 154,63 166,63" fill="#1c5fd6"/><circle cx="160" cy="112" r="5" fill="#1c5fd6"/>
-      <text x="222" y="116" text-anchor="start" font-size="11" font-weight="400" fill="#1c5fd6">from the wheel centre</text>
+      <text x="222" y="116" text-anchor="start" font-size="11" font-weight="400" fill="#1c5fd6">from the hub</text>
       <text x="222" y="130" text-anchor="start" font-size="11" font-weight="400" fill="#1c5fd6">to the arch lip</text>
       <text x="160" y="16" text-anchor="middle" font-size="11" font-weight="400" fill="#0e1828">the same left and right;</text>
       <text x="160" y="30" text-anchor="middle" font-size="11" font-weight="400" fill="#0e1828">a difference means a sagging spring</text></svg>

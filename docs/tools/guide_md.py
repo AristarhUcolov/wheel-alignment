@@ -31,12 +31,18 @@ PREFIX = {'ru': 'ru', 'en': 'en'}
 # Pictures at the end of a section — only on GitHub, the program shows itself.
 IMAGES = {
     'ru': {'vehicle': '![Выбор автомобиля](img/vehicle.png)',
-           'phone': '<img src="img/phone.png" width="220" alt="Страница на телефоне">',
+           'string': '![Замер руками](img/measure.png)',
+           'phone': '<img src="img/phone-tour.png" width="220" alt="Телефон ведёт вокруг машины"> '
+                    '<img src="img/phone.png" width="220" alt="Живой развал на телефоне">',
            'live': '![Экран регулировки](img/live-overview.png)',
+           'journal': '![Журнал](img/journal.png)',
            'access': '![Настройки](img/settings.png)'},
     'en': {'vehicle': '![Choosing a vehicle](img/vehicle-en.png)',
-           'phone': '<img src="img/phone.png" width="220" alt="The phone page">',
+           'string': '![Measuring by hand](img/measure-en.png)',
+           'phone': '<img src="img/phone-tour-en.png" width="220" alt="The phone leads round the car"> '
+                    '<img src="img/phone-en.png" width="220" alt="Live camber on the phone">',
            'live': '![The adjustment screen](img/live-overview-en.png)',
+           'journal': '![The journal](img/journal-en.png)',
            'access': '![Settings](img/settings-en.png)'},
 }
 
@@ -122,11 +128,13 @@ def wear_table(lang):
 def block(h, susp_table, lang):
     out = []
     pos = 0
-    pat = re.compile(r'<(p|ol|ul|table|div)([^>]*)>(.*?)</\1>', re.S)
+    pat = re.compile(r'<(p|ol|ul|table|div|h3)([^>]*)>(.*?)</\1>', re.S)
     for m in pat.finditer(h):
         tag, attrs, body = m.group(1), m.group(2), m.group(3)
         if tag == 'p':
             out.append(inline(body))
+        elif tag == 'h3':
+            out.append('### ' + inline(body))
         elif tag in ('ol', 'ul'):
             out.append(lists(tag, body))
         elif tag == 'table':

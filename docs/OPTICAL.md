@@ -126,11 +126,13 @@ k1 −0,205 при −0,21, СКО 0,043 пикс.
 когда мишень мелкая в кадре. Поэтому программа не «выбирает получше», а прямо
 говорит: подойдите ближе или возьмите мишень крупнее.
 
-**Про железо.** Четыре пассивные мишени на колёсах и камера. Мишень —
-распечатанная шахматная доска 9×6 клеток по 30 мм на жёстком листе (умещается
-на A4). Квадратные доски программа отвергает: у них симметрия 90°, из-за которой
-развал можно принять за схождение. Крепление к диску — самодельный зацеп за края
-обода; точность крепления, как показано выше, значения не имеет.
+**Про железо.** Пассивные мишени на колёсах и камера. Мишень — шахматная доска
+на жёстком листе; печатает её сама программа, каждая колёсная мишень умещается на
+одном листе A4. Размер доски считают по внутренним углам, где сходятся четыре
+клетки: мишень 9×6 — это 10×7 клеток. Квадратные доски программа отвергает: у них
+симметрия 90°, из-за которой развал можно принять за схождение. Крепление к диску
+— самодельный зацеп за края обода; точность крепления, как показано выше,
+значения не имеет.
 
 ## Связывание четырёх колёс
 
@@ -174,11 +176,62 @@ T_реп→колесо = (T_кам→реп)⁻¹ · T_кам→колесо
 сетка укладывается внутрь большей (8×5 — это часть 9×6), поэтому обратный порядок
 мог бы «найти» маленькую мишень на куске большой.
 
-В интерфейсе это «Замер → Камера и мишени → Полный замер»: файл калибровки, параметры мишеней,
-связующие снимки и по 4–6 кадров на колесо. Результат — обычный протокол со
-схемой, таблицей и порядком регулировки, потому что оптический замер выдаёт
-ровно тот же `align.Result`, что и замер по струне: способ измерения до слоя
-отчёта не доходит.
+**Связующих кадров лучше два-три.** Две мишени на полу издалека и почти с ребра —
+самое слабое измерение во всей цепочке, поэтому оценки со всех таких кадров
+усредняются.
+
+**Одна ось или прицеп.** Двум колёсам хватает одной мишени на полу, посередине, и
+связывать нечего. Развал каждого колеса отсчитывается от пола, сумма схождения —
+угол между двумя колёсами; ни тому, ни другому остальная машина не нужна. А вот
+схождение каждого колеса по отдельности из двух колёс не узнать: ступица,
+сдвинутая назад на несколько миллиметров, поворачивает линию поперёк оси, — и
+программа его не выдумывает.
+
+**Какими должны быть мишени на полу.** Большие, 7 × 6 и 6 × 5 с клеткой 100 мм, на
+обычном принтере занимают 49 листов A4. С клеткой 60 мм — 12. Что при этом
+теряется, посчитано на модели: 60 прогонов, видеокадр 1280×720 с шумом 0,1 пикс,
+по пять кадров на колесо с проворотом на 80°, три связующих кадра; в таблице —
+среднеквадратичная ошибка.
+
+| Клетка на полу | Листов A4 | Развал | Схождение колеса | Сумма оси | Угол тяги |
+|---|---|---|---|---|---|
+| 100 мм | 49 | 0,08° | 0,09° | 0,11° | 0,05° |
+| 60 мм | 12 | 0,08° | 0,10° | 0,12° | 0,07° |
+| 38 и 44 мм | 8 | 0,10° | 0,12° | 0,13° | 0,09° |
+
+Ошибку задаёт в основном мишень на колесе, она меньше и ближе. Предел ставит не
+точность, а детектор: в видеокадре с 3,5 м, откуда снимают связующий кадр, клетку
+50 мм он уже не разбирает, а 60 мм находит. Поэтому программа предлагает два
+набора: 100 мм для типографии и 60 мм для домашнего принтера.
+
+В интерфейсе это «Замер → Камера и мишени → Полный замер»: связующие снимки и по
+4–6 кадров на колесо. Результат — обычный протокол со схемой, таблицей и порядком
+регулировки, потому что оптический замер выдаёт ровно тот же `align.Result`, что
+и замер по струне: способ измерения до слоя отчёта не доходит.
+
+## Замер по фотографиям: что программа проверяет сама
+
+- **Каким концом вверх держали телефон.** Телефон пишет в файл пиксели так, как
+  стоит матрица, а рядом — отметку EXIF, как повернуть снимок для просмотра.
+  Телефон, повёрнутый на 180°, даёт те же пиксели вверх ногами; если отметку не
+  прочесть, развал −1,10° превращается в +1,16°, и ничто на это не указывает.
+  Программа берёт из отметки направление вниз, а сами пиксели не поворачивает:
+  калибровка камеры относится к ним. Если телефон повернули посреди серии или
+  развал вышел больше 12°, она об этом скажет. Тест `TestPhotoHeldEitherWay`
+  проверяет все четыре положения.
+- **Размер снимка.** Другое увеличение, другой объектив того же телефона,
+  мессенджер, уменьшивший картинку, — и пиксель значит уже не то. Снимок, размер
+  которого не совпадает с калибровкой, к расчёту не допускается.
+- **Формат.** Нужен JPEG или PNG. Про HEIC с iPhone программа скажет прямо и
+  подскажет, где это переключить. Снимки больше 30 мегапикселей не нужны:
+  мишень на них видна не лучше, чем на 12. Снимки распаковываются по одному, так
+  что серия не занимает всю память старого ноутбука.
+- **Какая мишень на колесе.** У каждого колеса своя, та, что напечатала программа;
+  другую можно выбрать прямо у снимков.
+
+Размеры мишеней и калибровка камеры хранятся в каталоге данных программы:
+`targets.json`, `photo-camera.json` и `cameras/` для камер живого режима. Файл
+`camera.json` нужен, только чтобы перенести калибровку на другой компьютер.
 
 ## Живой режим: телефон как камера
 
@@ -266,8 +319,8 @@ A4, A3, Letter или одним листом по размеру мишени �
 калибровка по 15 видеокадрам: СКО 0,07 пикс, фокус в пределах 2 %
 ```
 
-В интерфейсе: «Замер → Камера и мишени → 4. Живой режим» (там же печать мишеней),
-на телефоне — кнопка «Телефон как камера», режимы «Калибровка камеры», «Биение»,
+В интерфейсе: «Замер → Камера и мишени → Живой режим» (печать мишеней — на вкладке
+«Мишени»), на телефоне — кнопка «Телефон как камера», режимы «Калибровка камеры», «Биение»,
 «Замер» и «Кастер камерой».
 
 ---
@@ -404,11 +457,13 @@ Only perspective distortion tells the solutions apart, and it disappears when th
 target is small in the frame. So the program does not “pick the better one”; it
 says plainly: come closer or use a bigger target.
 
-**About the hardware.** Four passive targets on the wheels and a camera. A target
-is a printed chessboard of 9×6 squares of 30 mm on a rigid sheet (fits on A4).
-Square boards are rejected: their 90° symmetry could make camber be taken for
-toe. The mount to the rim is a home-made hook over the rim edges; the mounting
-accuracy, as shown above, does not matter.
+**About the hardware.** Passive targets on the wheels and a camera. A target is a
+chessboard on a rigid sheet; the program prints it itself, and each wheel target
+fits on one sheet of A4. The size of a board is counted in inner corners, where
+four squares meet: a 9×6 target has 10×7 squares. Square boards are rejected:
+their 90° symmetry could make camber be taken for toe. The mount to the rim is a
+home-made hook over the rim edges; the mounting accuracy, as shown above, does not
+matter.
 
 ## Linking the four wheels
 
@@ -454,12 +509,65 @@ corners found from the board: a smaller grid fits inside a larger one (8×5 is
 part of 9×6), so the reverse order could “find” the small target on a piece of
 the large one.
 
+**Two or three linking frames are better than one.** Two floor targets far away
+and nearly edge-on are the weakest measurement in the whole chain, so the
+estimates from all such frames are averaged.
+
+**One axle, or a trailer.** Two wheels need one floor target, in the middle, and
+there is nothing to link. The camber of each wheel is taken from the floor, and
+total toe is the angle between the two wheels; neither needs the rest of the car.
+The toe of each wheel on its own, however, cannot be told from two wheels: a hub
+set back a few millimetres turns the line across the axle, so the program does not
+make that figure up.
+
+**What the floor targets should be.** The large ones, 7 × 6 and 6 × 5 with 100 mm
+squares, take 49 sheets of A4 on an ordinary printer. With 60 mm squares it is 12.
+What that costs was worked out on a model: 60 runs, a 1280×720 video frame with
+0.1 px of noise, five frames per wheel over an 80° turn, three linking frames; the
+table gives the root-mean-square error.
+
+| Floor square | A4 sheets | Camber | Toe of a wheel | Axle total | Thrust angle |
+|---|---|---|---|---|---|
+| 100 mm | 49 | 0.08° | 0.09° | 0.11° | 0.05° |
+| 60 mm | 12 | 0.08° | 0.10° | 0.12° | 0.07° |
+| 38 and 44 mm | 8 | 0.10° | 0.12° | 0.13° | 0.09° |
+
+Most of the error comes from the wheel target, which is smaller and closer. The
+limit is set not by accuracy but by the detector: in a video frame from 3.5 m,
+where the linking frame is taken, it can no longer make out 50 mm squares, but it
+finds 60 mm ones. So the program offers two sets: 100 mm for a print shop and
+60 mm for a home printer.
+
 In the interface this is “Measurement → Camera and targets → Full measurement”:
-the calibration file, the target parameters, the linking photos and 4–6 frames
-per wheel. The result is the usual report with the diagram, the table and the
-adjustment order, because an optical measurement yields exactly the same
-`align.Result` as a string measurement: the measuring method never reaches the
-report layer.
+the linking photos and 4–6 frames per wheel. The result is the usual report with
+the diagram, the table and the adjustment order, because an optical measurement
+yields exactly the same `align.Result` as a string measurement: the measuring
+method never reaches the report layer.
+
+## Measuring from photographs: what the program checks itself
+
+- **Which way up the phone was held.** A phone writes the pixels as its sensor is
+  mounted, and beside them an EXIF note of how to turn the picture for looking at.
+  A phone turned by 180° gives the same pixels upside down; if the note is not
+  read, a camber of −1.10° becomes +1.16°, and nothing gives it away. The program
+  takes the direction of down from the note and leaves the pixels as they are:
+  they are what the camera calibration is about. If the phone was turned in the
+  middle of a series, or camber comes out beyond 12°, it says so. The test
+  `TestPhotoHeldEitherWay` checks all four positions.
+- **The size of the photo.** Another zoom step, another lens of the same phone, a
+  messenger that shrank the picture — and a pixel no longer means the same. A photo
+  whose size does not match the calibration is not used.
+- **The format.** JPEG or PNG is needed. HEIC from an iPhone is named as such, with
+  advice on where to switch it. Photos beyond 30 megapixels are of no use: a target
+  is no clearer in them than in 12. Photos are unpacked one at a time, so a series
+  does not fill the memory of an old laptop.
+- **Which target is on the wheel.** Each wheel has its own, the one the program
+  printed; another can be picked right beside the photos.
+
+The target sizes and the camera calibration are kept in the program's data
+directory: `targets.json`, `photo-camera.json`, and `cameras/` for the live mode
+cameras. The file `camera.json` is only needed to move a calibration to another
+computer.
 
 ## Live mode: the phone as a camera
 
@@ -548,6 +656,6 @@ caster +3.14° (true +3.10°), steering axis inclination 12.62° (true 12.50°)
 calibration from 15 video frames: RMS 0.07 px, focal length within 2 %
 ```
 
-In the interface: "Measurement → Camera and targets → 4. Live mode" (target
-printing is there too); on the phone, the "Phone as a camera" button with the
+In the interface: "Measurement → Camera and targets → Live mode" (the targets are
+printed from the "Targets" tab); on the phone, the "Phone as a camera" button with the
 "Camera calibration", "Runout", "Measure" and "Caster by camera" modes.

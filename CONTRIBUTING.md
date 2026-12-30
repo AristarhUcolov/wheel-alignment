@@ -42,7 +42,8 @@ pull request прямо через веб-интерфейс GitHub.
 - измеренные значения (или JSON запроса из вкладки «Сеть» браузера);
 - что показал стенд;
 - марку, модель, год, размер дисков;
-- файл `wheelalign.log` из папки данных (`%APPDATA%\wheelalign`).
+- файлы `wheelalign.log` и `wheelalign.prev.log` из папки данных: «Настройки» →
+  «О программе» → «Открыть папку» (`%APPDATA%\wheelalign`).
 
 Расхождение по кастеру до ~0,3° может быть не ошибкой: многие стенды считают
 по приближённой формуле «размах развала × 1,5», а здесь задача решается точно
@@ -174,7 +175,8 @@ showed — **that is an important bug, open an issue**. Attach:
 - the measured values (or the request JSON from the browser's Network tab);
 - what the aligner showed;
 - make, model, year, rim size;
-- `wheelalign.log` from the data folder (`%APPDATA%\wheelalign`).
+- `wheelalign.log` and `wheelalign.prev.log` from the data folder: “Settings” →
+  “About” → “Open the folder” (`%APPDATA%\wheelalign`).
 
 A caster difference of up to ~0.3° may not be a bug: many aligners use the
 approximate “camber swing × 1.5” formula, while here the problem is solved

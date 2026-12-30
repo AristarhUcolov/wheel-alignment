@@ -250,8 +250,8 @@ go run ./cmd/wheelalign
 
 - **Единицы.** Если мануал даёт схождение в миллиметрах по ободу — вносите и
   `front_total_toe_mm`, и `rim_diameter_in`. Программа сама переведёт в градусы
-  и будет показывать обе формы, чтобы владелец мог сверяться с мануалом в его
-  собственных единицах.
+  и будет показывать обе формы. Миллиметры на экране и в протоколе — для обода,
+  который стоит на машине: на другом размере дисков тот же угол даёт другое число.
 - **Миллиметры по шинам.** Если схождение меряют по шинам (ГАЗель, УАЗ), база
   замера — диаметр шины, а не обода. Переведите в градусы сами
   (`atan(мм / диаметр_шины_мм)`), внесите как `total_toe`, а исходные миллиметры
@@ -452,7 +452,8 @@ asks again. But they catch the typical mistakes:
 
 - **Units.** If the manual gives toe in millimetres at the rim, enter both
   `front_total_toe_mm` and `rim_diameter_in`. The program converts to degrees and
-  shows both forms, so the owner can check against the manual in its own units.
+  shows both forms. Millimetres on the screen and in the report are for the rim that
+  is on the car: on another wheel size the same angle is a different number.
 - **Millimetres at the tyres.** If toe is measured on the tyres (GAZelle, UAZ),
   the reference is the tyre diameter, not the rim's. Convert to degrees yourself
   (`atan(mm / tyre_diameter_mm)`), enter it as `total_toe`, and describe the
