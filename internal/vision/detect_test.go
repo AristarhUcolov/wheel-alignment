@@ -59,8 +59,14 @@ func renderBoard(cam vision.Camera, tg vision.Target, pose geom.Pose, super int,
 	planeD := pose.T.Dot(normal)
 	step := 1 / float64(super)
 
-	for py := lo(minY); py <= hiY; py++ {
-		for px := lo(minX); px <= hiX; px++ {
+	loX, loY := lo(minX), lo(minY)
+	wide := max(0, hiX-loX+1)
+	var speckle []float64
+	if noise > 0 {
+		speckle = grain(wide*max(0, hiY-loY+1), noise, rng)
+	}
+	eachRow(loY, hiY+1, func(py int) {
+		for px := loX; px <= hiX; px++ {
 			var sum float64
 			for sy := 0; sy < super; sy++ {
 				for sx := 0; sx < super; sx++ {
@@ -98,11 +104,11 @@ func renderBoard(cam vision.Camera, tg vision.Target, pose geom.Pose, super int,
 			}
 			val := sum / float64(super*super)
 			if noise > 0 {
-				val += rng.NormFloat64() * noise
+				val += speckle[(py-loY)*wide+px-loX]
 			}
 			img.Set(px, py, math.Max(0, math.Min(1, val)))
 		}
-	}
+	})
 	return img
 }
 

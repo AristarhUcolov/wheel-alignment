@@ -7,6 +7,9 @@ import (
 	"image/png"
 	"math"
 	"math/rand"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
@@ -17,6 +20,22 @@ import (
 type sceneBoard struct {
 	tg   vision.Target
 	pose geom.Pose
+}
+
+// eachRow calls f for the rows of a picture on every processor there is. The
+// pictures are what these tests spend their time on, and go test gives a
+// package ten minutes unless told otherwise.
+func eachRow(rows int, f func(y int)) {
+	var wg sync.WaitGroup
+	var taken atomic.Int64
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for y := int(taken.Add(1)) - 1; y < rows; y = int(taken.Add(1)) - 1 {
+				f(y)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // renderScenePNG draws several boards in one image, nearest surface winning,
@@ -53,7 +72,13 @@ func renderScenePNGSuper(t *testing.T, cam vision.Camera, boards []sceneBoard, n
 		ps[i] = prep{n, b.pose.T.Dot(n), b.pose.Inverse(), s, -wMM / 2, -hMM / 2, wMM, hMM}
 	}
 
-	for py := 0; py < cam.Height; py++ {
+	// The sensor's noise is drawn beforehand, in one order: the same seed gives
+	// the same picture however many processors work on it.
+	grain := make([]float64, cam.Width*cam.Height)
+	for i := range grain {
+		grain[i] = rng.NormFloat64() * noise
+	}
+	eachRow(cam.Height, func(py int) {
 		for px := 0; px < cam.Width; px++ {
 			var sum float64
 			for sy := 0; sy < super; sy++ {
@@ -95,10 +120,10 @@ func renderScenePNGSuper(t *testing.T, cam vision.Camera, boards []sceneBoard, n
 					}
 				}
 			}
-			val := sum/float64(super*super) + rng.NormFloat64()*noise
+			val := sum/float64(super*super) + grain[py*cam.Width+px]
 			img.SetGray(px, py, color.Gray{Y: uint8(math.Max(0, math.Min(255, val*255)))})
 		}
-	}
+	})
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)

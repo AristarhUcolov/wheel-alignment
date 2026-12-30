@@ -3,6 +3,9 @@ package vision_test
 import (
 	"math"
 	"math/rand"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/AristarhUcolov/wheel-alignment/internal/geom"
@@ -13,6 +16,32 @@ import (
 type placedBoard struct {
 	tg   vision.Target
 	pose geom.Pose // board → camera frame
+}
+
+// eachRow calls f for rows from..to-1 of a picture on every processor there is.
+// The pictures are what these tests spend their time on, and go test gives a
+// package ten minutes unless told otherwise.
+func eachRow(from, to int, f func(y int)) {
+	var wg sync.WaitGroup
+	var taken atomic.Int64
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for y := from + int(taken.Add(1)) - 1; y < to; y = from + int(taken.Add(1)) - 1 {
+				f(y)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// grain is the sensor's noise for n pixels, drawn beforehand and in one order:
+// the same seed gives the same picture however many processors work on it.
+func grain(n int, noise float64, rng *rand.Rand) []float64 {
+	g := make([]float64, n)
+	for i := range g {
+		g[i] = rng.NormFloat64() * noise
+	}
+	return g
 }
 
 // renderScene draws several boards in one image, with the nearest surface
@@ -49,7 +78,8 @@ func renderScene(cam vision.Camera, boards []placedBoard, super int, noise float
 	}
 
 	step := 1 / float64(super)
-	for py := 0; py < cam.Height; py++ {
+	speckle := grain(cam.Width*cam.Height, noise, rng)
+	eachRow(0, cam.Height, func(py int) {
 		for px := 0; px < cam.Width; px++ {
 			var sum float64
 			for sy := 0; sy < super; sy++ {
@@ -89,10 +119,10 @@ func renderScene(cam vision.Camera, boards []placedBoard, super int, noise float
 					}
 				}
 			}
-			val := sum/float64(super*super) + rng.NormFloat64()*noise
+			val := sum/float64(super*super) + speckle[py*cam.Width+px]
 			img.Set(px, py, math.Max(0, math.Min(1, val)))
 		}
-	}
+	})
 	return img
 }
 
